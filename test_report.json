@@ -1,0 +1,68 @@
+{
+  "generated_at": "2026-10-13T23:53:23",
+  "total": 10,
+  "passed": 10,
+  "failed": 0,
+  "results": [
+    {
+      "test_name": "Successful Login with Valid Credentials",
+      "expected_status": 200,
+      "actual_status": 200,
+      "result": "PASS"
+    },
+    {
+      "test_name": "Login Failure with Incorrect Password",
+      "expected_status": 401,
+      "actual_status": 401,
+      "result": "PASS"
+    },
+    {
+      "test_name": "Login Failure with Incorrect Email",
+      "expected_status": 401,
+      "actual_status": 401,
+      "result": "PASS"
+    },
+    {
+      "test_name": "Login Failure with Missing Email Field",
+      "expected_status": 400,
+      "actual_status": 400,
+      "result": "PASS"
+    },
+    {
+      "test_name": "Login Failure with Missing Password Field",
+      "expected_status": 400,
+      "actual_status": 400,
+      "result": "PASS"
+    },
+    {
+      "test_name": "Login Failure with Empty JSON Object",
+      "expected_status": 400,
+      "actual_status": 400,
+      "result": "PASS"
+    },
+    {
+      "test_name": "Login Failure with Non-Object JSON Body (String)",
+      "expected_status": 400,
+      "actual_status": 400,
+      "result": "PASS"
+    },
+    {
+      "test_name": "Login Failure with Non-Object JSON Body (Array)",
+      "expected_status": 400,
+      "actual_status": 400,
+      "result": "PASS"
+    },
+    {
+      "test_name": "Login Failure with Null Email Value",
+      "expected_status": 400,
+      "actual_status": 400,
+      "result": "PASS"
+    },
+    {
+      "test_name": "Login Failure with Null Password Value",
+      "expected_status": 400,
+      "actual_status": 400,
+      "result": "PASS"
+    }
+  ]
+}

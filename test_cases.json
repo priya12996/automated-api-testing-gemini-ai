@@ -1,0 +1,114 @@
+[
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 200
+    },
+    "method": "POST",
+    "test_data": {
+      "email": "user@example.com",
+      "password": "ValidPassword123"
+    },
+    "test_name": "Successful Login with Valid Credentials"
+  },
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 401
+    },
+    "method": "POST",
+    "test_data": {
+      "email": "user@example.com",
+      "password": "WrongPassword123"
+    },
+    "test_name": "Login Failure with Incorrect Password"
+  },
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 401
+    },
+    "method": "POST",
+    "test_data": {
+      "email": "wronguser@example.com",
+      "password": "ValidPassword123"
+    },
+    "test_name": "Login Failure with Incorrect Email"
+  },
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 400
+    },
+    "method": "POST",
+    "test_data": {
+      "password": "ValidPassword123"
+    },
+    "test_name": "Login Failure with Missing Email Field"
+  },
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 400
+    },
+    "method": "POST",
+    "test_data": {
+      "email": "user@example.com"
+    },
+    "test_name": "Login Failure with Missing Password Field"
+  },
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 400
+    },
+    "method": "POST",
+    "test_data": {},
+    "test_name": "Login Failure with Empty JSON Object"
+  },
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 400
+    },
+    "method": "POST",
+    "test_data": "This is a plain string, not an object",
+    "test_name": "Login Failure with Non-Object JSON Body (String)"
+  },
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 400
+    },
+    "method": "POST",
+    "test_data": [
+      "user@example.com",
+      "ValidPassword123"
+    ],
+    "test_name": "Login Failure with Non-Object JSON Body (Array)"
+  },
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 400
+    },
+    "method": "POST",
+    "test_data": {
+      "email": null,
+      "password": "ValidPassword123"
+    },
+    "test_name": "Login Failure with Null Email Value"
+  },
+  {
+    "endpoint": "/login",
+    "expected_result": {
+      "status_code": 400
+    },
+    "method": "POST",
+    "test_data": {
+      "email": "user@example.com",
+      "password": null
+    },
+    "test_name": "Login Failure with Null Password Value"
+  }
+]

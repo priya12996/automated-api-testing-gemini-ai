@@ -1,0 +1,26 @@
+API Name: Demo Login API
+
+Base URL: http://127.0.0.1:8081
+
+Endpoint: /login
+
+HTTP Method: POST
+
+Content-Type: application/json
+
+Request body:
+{
+  "email": "user@example.com",
+  "password": "ValidPassword123"
+}
+
+Expected behavior:
+- Return HTTP 200 when email is user@example.com and password is ValidPassword123.
+- Return HTTP 401 when credentials are incorrect.
+- Return HTTP 400 when the email or password is missing.
+- Return HTTP 400 when the request body is not a JSON object.
+
+Generate test cases with these fields:
+test_name, method, endpoint, test_data, expected_result.
+
+The expected_result must contain status_code as an integer. Use /login as the endpoint path and POST as the method. Use test_data as the JSON request body.
