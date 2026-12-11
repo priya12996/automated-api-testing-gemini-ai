@@ -38,7 +38,7 @@ PORT=8000 python app.py
 3. Restart `python app.py`. The header badge will show “Gemini: configured”.
 
 Optionally set `GEMINI_MODEL` to pin a model (default tries
-`gemini-2.5-flash`, then fallbacks). **Never commit your real key** — `.env`
+`gemini-flash-latest`, then fallbacks). **Never commit your real key** — `.env`
 is git-ignored.
 
 ## Using the dashboard

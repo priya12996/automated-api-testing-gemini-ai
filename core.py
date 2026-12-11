@@ -235,7 +235,11 @@ def fallback_generate(spec: str, count: int | None = None) -> list[dict[str, Any
 # Test-case generation: Gemini (optional, only when GEMINI_API_KEY is set)
 # ---------------------------------------------------------------------------
 
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+# Current Flash models first (older 2.5/2.0/1.5 IDs now return 404 for new
+# keys). "gemini-flash-latest" alias tracks Google's current Flash model.
+GEMINI_MODELS = ["gemini-flash-latest", "gemini-3.8-flash",
+                 "gemini-3-flash-preview", "gemini-3.5-flash-lite",
+                 "gemini-3.5-flash"]
 
 
 def gemini_generate(spec: str, count: int | None = None) -> list[dict[str, Any]]:
@@ -259,7 +263,11 @@ def gemini_generate(spec: str, count: int | None = None) -> list[dict[str, Any]]
     for model in models:
         url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
                f"{urllib.parse.quote(model)}:generateContent")
-        body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
+        body = json.dumps({
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.2,
+                                 "responseMimeType": "application/json"},
+        }).encode()
         req = urllib.request.Request(url, data=body, method="POST", headers={
             "Content-Type": "application/json", "x-goog-api-key": api_key})
         try:
@@ -272,8 +280,12 @@ def gemini_generate(spec: str, count: int | None = None) -> list[dict[str, Any]]
             if not isinstance(cases, list) or not cases:
                 raise ValueError("Gemini returned no test cases")
             return [normalise_case(c) for c in cases[:100]]
-        except Exception as exc:  # 404 model, quota, bad JSON... try next model
-            last_error = exc
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            last_error = RuntimeError(f"{model}: HTTP {exc.code} {detail}")
+            continue
+        except Exception as exc:  # quota, bad JSON... try next model
+            last_error = RuntimeError(f"{model}: {exc}")
             continue
     raise RuntimeError(f"Gemini generation failed: {last_error}")
 
