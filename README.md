@@ -1,5 +1,8 @@
 # Automated API Testing (Gemini AI + built-in generator)
 
+**Live demo:** https://automated-api-testing.onrender.com
+(free tier — first visit after idle may take ~1 minute to wake)
+
 Generate API test cases from a plain-text specification, run them against any
 API, and see pass/fail results with latency — all from one web dashboard.
 
