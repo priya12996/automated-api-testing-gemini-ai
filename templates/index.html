@@ -49,6 +49,22 @@ GET /health
       <span id="sourceNotice" class="notice"></span>
     </div>
 
+    <div class="importbox">
+      <h3>Import OpenAPI / Swagger</h3>
+      <p class="muted">Paste an OpenAPI 3.x / Swagger 2.0 JSON document, or give its URL —
+        test cases are built straight from the spec, no AI needed.</p>
+      <label>OpenAPI JSON
+        <textarea id="openapiText" rows="6" spellcheck="false"
+          placeholder='{"openapi": "3.0.0", "info": {...}, "paths": {...}}'></textarea>
+      </label>
+      <div class="row">
+        <input id="openapiUrl" class="grow" placeholder="…or https://example.com/openapi.json">
+        <button id="importOpenapiBtn" class="primary">Import OpenAPI</button>
+        <button id="sampleOpenapiBtn">Try sample OpenAPI</button>
+      </div>
+      <p id="importNotice" class="notice"></p>
+    </div>
+
     <div id="casesWrap" hidden>
       <h3>Test cases <span id="casesCount" class="muted"></span></h3>
       <ul id="casesList" class="cases"></ul>
@@ -59,6 +75,7 @@ GET /health
       </details>
       <div class="row">
         <button id="runBtn" class="primary">▶ Run Selected Tests</button>
+        <button class="exportPytestBtn">Export as pytest</button>
         <input id="suiteName" placeholder="Suite name (to save)">
         <button id="saveSuiteBtn">Save suite</button>
       </div>
@@ -88,6 +105,7 @@ GET /health
     <div class="row">
       <button id="exportJsonBtn">Export report JSON</button>
       <button id="exportCsvBtn">Export report CSV</button>
+      <button class="exportPytestBtn">Export as pytest</button>
     </div>
     <div id="resultsList"></div>
   </section>
@@ -117,6 +135,10 @@ GET /health
   <section class="card">
     <h2>4 · Run history</h2>
     <button id="refreshHistoryBtn">Refresh</button>
+    <div id="trendChart" class="trend" hidden>
+      <p class="muted">Pass rate — last <span id="trendCount"></span> runs</p>
+      <div id="trendBars" class="trend-bars"></div>
+    </div>
     <div id="historyList" class="history"><p class="muted">No runs yet.</p></div>
   </section>
 </main>

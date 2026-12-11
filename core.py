@@ -445,3 +445,437 @@ def run_tests(base_url: str, test_cases: list[dict[str, Any]],
         "avg_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else None,
         "results": results,
     }
+
+
+# ---------------------------------------------------------------------------
+# OpenAPI / Swagger import
+# ---------------------------------------------------------------------------
+
+def _resolve_ref(spec: dict, node: Any, _seen: tuple = ()) -> Any:
+    """Resolve a local JSON $ref (e.g. #/components/schemas/User)."""
+    while isinstance(node, dict) and isinstance(node.get("$ref"), str):
+        ref = node["$ref"]
+        if not ref.startswith("#/") or ref in _seen:
+            return {}
+        _seen = _seen + (ref,)
+        target: Any = spec
+        for part in ref[2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(target, dict) or part not in target:
+                return {}
+            target = target[part]
+        # Sibling keys (description etc.) override the referenced object.
+        if isinstance(target, dict):
+            node = {**target, **{k: v for k, v in node.items() if k != "$ref"}}
+        else:
+            return target
+    return node
+
+
+def _example_from_schema(spec: dict, schema: Any, name_hint: str = "",
+                         depth: int = 0) -> Any:
+    """Build a deterministic example value from a JSON schema."""
+    if depth > 6:
+        return None
+    schema = _resolve_ref(spec, schema)
+    if not isinstance(schema, dict):
+        return _sample_value(name_hint) if name_hint else "test-value"
+    for key in ("example", "default"):
+        if key in schema:
+            return schema[key]
+    if isinstance(schema.get("examples"), list) and schema["examples"]:
+        return schema["examples"][0]
+    if isinstance(schema.get("enum"), list) and schema["enum"]:
+        return schema["enum"][0]
+    if isinstance(schema.get("allOf"), list) and schema["allOf"]:
+        merged: dict[str, Any] = {}
+        for part in schema["allOf"]:
+            value = _example_from_schema(spec, part, name_hint, depth + 1)
+            if isinstance(value, dict):
+                merged.update(value)
+            elif value is not None:
+                return value
+        return merged
+    for combiner in ("oneOf", "anyOf"):
+        if isinstance(schema.get(combiner), list) and schema[combiner]:
+            return _example_from_schema(spec, schema[combiner][0], name_hint, depth + 1)
+
+    stype = schema.get("type")
+    if isinstance(stype, list):  # OpenAPI 3.1: ["string", "null"]
+        stype = next((t for t in stype if t != "null"), "string")
+    props = schema.get("properties")
+    if stype == "object" or isinstance(props, dict):
+        if not isinstance(props, dict):
+            return {}
+        return {name: _example_from_schema(spec, sub, name, depth + 1)
+                for name, sub in list(props.items())[:30]}
+    if stype == "array":
+        return [_example_from_schema(spec, schema.get("items") or {}, name_hint, depth + 1)]
+    if stype == "integer":
+        return int(schema.get("minimum") or 1) or 1
+    if stype == "number":
+        return float(schema.get("minimum") or 1)
+    if stype == "boolean":
+        return True
+    # string (or unknown): use format, then the field-name hint.
+    fmt = str(schema.get("format") or "").lower()
+    if fmt == "email" or "email" in name_hint.lower():
+        return DEMO_EMAIL
+    if fmt == "date-time":
+        return "2026-01-01T00:00:00Z"
+    if fmt == "date" or "date" in name_hint.lower():
+        return "2026-01-01"
+    if fmt == "uuid":
+        return "00000000-0000-4000-8000-000000000001"
+    if fmt in ("uri", "url") or "url" in name_hint.lower():
+        return "https://example.com"
+    if fmt == "password" or "password" in name_hint.lower():
+        return DEMO_PASSWORD
+    if name_hint:
+        value = _sample_value(name_hint)
+        return value if isinstance(value, str) else str(value)
+    return "test-value"
+
+
+def _param_example(spec: dict, param: dict) -> Any:
+    param = _resolve_ref(spec, param)
+    if "example" in param:
+        return param["example"]
+    examples = param.get("examples")
+    if isinstance(examples, dict) and examples:
+        first = next(iter(examples.values()))
+        if isinstance(first, dict) and "value" in first:
+            return first["value"]
+    schema = param.get("schema") or {k: param[k] for k in
+                                     ("type", "format", "enum", "default", "items")
+                                     if k in param}  # Swagger 2.0 inline schema
+    return _example_from_schema(spec, schema, str(param.get("name") or ""))
+
+
+def _success_status(responses: dict) -> int:
+    codes = sorted(int(c) for c in responses if str(c).isdigit() and 200 <= int(c) < 300)
+    if codes:
+        return codes[0]
+    if any(str(c).upper() == "2XX" for c in responses):
+        return 200
+    return 200
+
+
+def parse_openapi(spec: Any) -> dict[str, Any]:
+    """Turn an OpenAPI 3.x / Swagger 2.0 document into runnable test cases.
+
+    Deterministic and offline: one happy-path case per operation, plus a
+    missing-required-field case (400/422) and, where a documented 404 and a
+    path parameter exist, a not-found case. Raises ValueError on bad input.
+    """
+    if not isinstance(spec, dict):
+        raise ValueError("OpenAPI document must be a JSON object")
+    if not (spec.get("openapi") or spec.get("swagger")):
+        raise ValueError("Not an OpenAPI/Swagger document: missing 'openapi' or 'swagger' field")
+    paths = spec.get("paths")
+    if not isinstance(paths, dict) or not paths:
+        raise ValueError("OpenAPI document has no 'paths'")
+
+    info = spec.get("info") if isinstance(spec.get("info"), dict) else {}
+    title = str(info.get("title") or "Imported API")
+    version = str(info.get("version") or spec.get("openapi") or spec.get("swagger") or "")
+
+    base_url = ""
+    servers = spec.get("servers")
+    if isinstance(servers, list) and servers and isinstance(servers[0], dict):
+        base_url = str(servers[0].get("url") or "")
+        for var, cfg in (servers[0].get("variables") or {}).items():
+            if isinstance(cfg, dict) and cfg.get("default") is not None:
+                base_url = base_url.replace("{" + var + "}", str(cfg["default"]))
+    elif spec.get("host"):  # Swagger 2.0
+        scheme = (spec.get("schemes") or ["https"])[0]
+        base_url = f"{scheme}://{spec['host']}{spec.get('basePath') or ''}"
+    elif spec.get("basePath"):
+        base_url = str(spec["basePath"])
+
+    cases: list[dict[str, Any]] = []
+    spec_lines = [f"{title}" + (f" (version {version})" if version else "")]
+    if base_url:
+        spec_lines.append(f"Base URL: {base_url}")
+    spec_lines.append("")
+    endpoint_count = 0
+
+    for path, path_item in paths.items():
+        path_item = _resolve_ref(spec, path_item)
+        if not isinstance(path_item, dict):
+            continue
+        shared_params = path_item.get("parameters") or []
+        for method in ("get", "post", "put", "patch", "delete"):
+            op = path_item.get(method)
+            if not isinstance(op, dict):
+                continue
+            endpoint_count += 1
+            op = _resolve_ref(spec, op)
+            summary = str(op.get("summary") or "").strip()
+            if not summary and op.get("operationId"):
+                summary = re.sub(r"[_-]+", " ", str(op["operationId"])).strip()
+                summary = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", summary)
+            name = summary or f"{method.upper()} {path}"
+
+            # Merge path-level + operation parameters (operation wins).
+            params: dict[tuple, dict] = {}
+            for raw in list(shared_params) + list(op.get("parameters") or []):
+                p = _resolve_ref(spec, raw)
+                if isinstance(p, dict) and p.get("name") and p.get("in"):
+                    params[(p["name"], p["in"])] = p
+            params = list(params.values())
+
+            endpoint = str(path)
+            headers: dict[str, str] = {}
+            query: dict[str, Any] = {}
+            body: Any = None
+            required_fields: list[str] = []
+            path_param_names: list[str] = []
+            for p in params:
+                where, pname = p["in"], str(p["name"])
+                value = _param_example(spec, p)
+                if where == "path":
+                    path_param_names.append(pname)
+                    endpoint = endpoint.replace(
+                        "{" + pname + "}",
+                        urllib.parse.quote(str(value), safe=""))
+                elif where == "query":
+                    if p.get("required") or "example" in p or \
+                            (isinstance(p.get("schema"), dict)
+                             and ("example" in p["schema"] or "default" in p["schema"])):
+                        query[pname] = value
+                elif where == "header":
+                    if p.get("required"):
+                        headers[pname] = str(value)
+                elif where == "body":  # Swagger 2.0
+                    schema = _resolve_ref(spec, p.get("schema") or {})
+                    body = _example_from_schema(spec, schema)
+                    if isinstance(schema, dict):
+                        required_fields = list(schema.get("required") or [])
+                elif where == "formData":  # Swagger 2.0
+                    if not isinstance(body, dict):
+                        body = {}
+                    body[pname] = value
+                    if p.get("required"):
+                        required_fields.append(pname)
+
+            # OpenAPI 3 requestBody
+            request_body = _resolve_ref(spec, op.get("requestBody") or {})
+            if isinstance(request_body, dict) and request_body:
+                content = request_body.get("content") or {}
+                media = None
+                for ctype in ("application/json", "*/*"):
+                    if isinstance(content.get(ctype), dict):
+                        media = content[ctype]
+                        break
+                if media is None:
+                    media = next((v for v in content.values()
+                                  if isinstance(v, dict) and "schema" in v), {})
+                media = _resolve_ref(spec, media or {})
+                schema = _resolve_ref(spec, media.get("schema") or {})
+                if "example" in media:
+                    body = media["example"]
+                elif isinstance(media.get("examples"), dict) and media["examples"]:
+                    first = next(iter(media["examples"].values()))
+                    body = first.get("value") if isinstance(first, dict) else first
+                elif schema:
+                    body = _example_from_schema(spec, schema)
+                if isinstance(schema, dict):
+                    required_fields = list(schema.get("required") or [])
+
+            if query:
+                endpoint += "?" + urllib.parse.urlencode(query)
+            responses = op.get("responses") if isinstance(op.get("responses"), dict) else {}
+            expected = _success_status(responses)
+
+            case = _case(name, method.upper(), endpoint,
+                         body if method in ("post", "put", "patch") else None,
+                         expected)
+            if headers:
+                case["headers"] = headers
+            cases.append(case)
+
+            # Validation case: omit a required body field.
+            if isinstance(body, dict) and required_fields and len(cases) < 100:
+                omit = next((f for f in required_fields if f in body), None)
+                if omit:
+                    bad = {k: v for k, v in body.items() if k != omit}
+                    status = 422 if "422" in responses else 400
+                    neg = _case(f"{name} — missing '{omit}' is rejected",
+                                method.upper(), endpoint, bad, status)
+                    if headers:
+                        neg["headers"] = headers
+                    cases.append(neg)
+
+            # Not-found case: only when documented and clearly sensible.
+            if method == "get" and path_param_names and "404" in responses \
+                    and len(cases) < 100:
+                nf_endpoint = str(path)
+                for pname in path_param_names:
+                    original = next((p for p in params if p["name"] == pname), {})
+                    example = _param_example(spec, original)
+                    missing = "999999" if isinstance(example, (int, float)) \
+                        or str(example).isdigit() else "does-not-exist"
+                    nf_endpoint = nf_endpoint.replace("{" + pname + "}", missing)
+                if query:
+                    nf_endpoint += "?" + urllib.parse.urlencode(query)
+                nf = _case(f"{name} — unknown resource returns 404",
+                           "GET", nf_endpoint, None, 404)
+                if headers:
+                    nf["headers"] = headers
+                cases.append(nf)
+
+            spec_lines.append(f"{method.upper()} {path}" +
+                              (f" — {summary}" if summary else ""))
+            if isinstance(body, dict) and body:
+                spec_lines.append(f"  Body: {json.dumps(body)}")
+            if responses:
+                spec_lines.append("  Responses: " +
+                                  ", ".join(str(c) for c in responses))
+            if len(cases) >= 100:
+                break
+        if len(cases) >= 100:
+            break
+
+    if not cases:
+        raise ValueError("No operations found in OpenAPI document")
+    return {
+        "title": title, "version": version,
+        "base_url_suggestion": base_url,
+        "spec_text": "\n".join(spec_lines).strip() + "\n",
+        "test_cases": cases[:100],
+        "endpoint_count": endpoint_count,
+    }
+
+
+class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        check_url_allowed(newurl)  # redirects must pass the same SSRF guard
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_openapi_url(url: str) -> dict[str, Any]:
+    """Fetch + parse an OpenAPI JSON document from a URL (guarded, capped)."""
+    url = (url or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("url must start with http:// or https://")
+    check_url_allowed(url)
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    opener = urllib.request.build_opener(_GuardedRedirect)
+    try:
+        with opener.open(req, timeout=10) as resp:
+            raw = resp.read(2 * 1024 * 1024 + 1)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Could not fetch OpenAPI document: {exc}") from exc
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError("OpenAPI document is larger than 2 MB")
+    try:
+        doc = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError as exc:
+        raise ValueError("URL did not return valid JSON (YAML specs are not "
+                         "supported; paste the JSON instead)") from exc
+    return parse_openapi(doc)
+
+
+# ---------------------------------------------------------------------------
+# Export test cases as a runnable pytest file (stdlib only)
+# ---------------------------------------------------------------------------
+
+def _pytest_name(test_name: str, used: set) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", str(test_name).lower()).strip("_") or "case"
+    if slug[0].isdigit():
+        slug = "case_" + slug
+    name, suffix = f"test_{slug}", 2
+    while name in used:
+        name = f"test_{slug}_{suffix}"
+        suffix += 1
+    used.add(name)
+    return name
+
+
+def generate_pytest(base_url: str, test_cases: list[dict[str, Any]],
+                    headers: dict | None = None) -> str:
+    """Render test cases as a standalone pytest file using only urllib."""
+    lines = [
+        '"""API tests generated by Automated API Testing.',
+        "",
+        "Run with:  pip install pytest && python -m pytest test_api_generated.py -q",
+        "Override the target with the BASE_URL environment variable.",
+        '"""',
+        "import json",
+        "import os",
+        "import time",
+        "import urllib.error",
+        "import urllib.parse",
+        "import urllib.request",
+        "",
+        f'BASE_URL = os.environ.get("BASE_URL", {base_url!r}).rstrip("/")',
+        f"DEFAULT_HEADERS = {dict(headers or {})!r}",
+        "",
+        "",
+        "def _url(endpoint):",
+        '    endpoint = endpoint.replace("{{base_url}}", BASE_URL)',
+        '    if endpoint.startswith(("http://", "https://")):',
+        "        return endpoint",
+        "    base_path = urllib.parse.urlparse(BASE_URL).path.rstrip(\"/\")",
+        '    if endpoint.startswith("/") and base_path and (',
+        '            endpoint == base_path or endpoint.startswith(base_path + "/")):',
+        '        parts = urllib.parse.urlparse(BASE_URL)',
+        '        return f"{parts.scheme}://{parts.netloc}{endpoint}"',
+        '    return BASE_URL + (endpoint if endpoint.startswith("/") else "/" + endpoint)',
+        "",
+        "",
+        "def _request(method, endpoint, body=None, headers=None):",
+        '    hdrs = {"Accept": "application/json", **DEFAULT_HEADERS, **(headers or {})}',
+        "    data = None",
+        '    if body is not None and method not in ("GET", "DELETE"):',
+        "        data = body.encode() if isinstance(body, str) else json.dumps(body).encode()",
+        '        hdrs.setdefault("Content-Type", "application/json")',
+        "    req = urllib.request.Request(_url(endpoint), data=data,",
+        "                                 method=method, headers=hdrs)",
+        "    start = time.perf_counter()",
+        "    try:",
+        "        with urllib.request.urlopen(req, timeout=30) as resp:",
+        "            status, raw = resp.status, resp.read()",
+        "    except urllib.error.HTTPError as exc:",
+        "        status, raw = exc.code, exc.read()",
+        "    latency_ms = (time.perf_counter() - start) * 1000",
+        '    return status, raw.decode("utf-8", "replace"), latency_ms',
+        "",
+        "",
+        "def _json_subset(expected, actual):",
+        "    if isinstance(expected, dict):",
+        "        return isinstance(actual, dict) and all(",
+        "            k in actual and _json_subset(v, actual[k])",
+        "            for k, v in expected.items())",
+        "    if isinstance(expected, list):",
+        "        return isinstance(actual, list) and len(actual) >= len(expected) and all(",
+        "            _json_subset(e, a) for e, a in zip(expected, actual))",
+        "    return expected == actual",
+        "",
+    ]
+    used: set = set()
+    for raw_case in test_cases:
+        case = normalise_case(raw_case)
+        expected = case["expected_result"]
+        lines += [
+            "",
+            f"def {_pytest_name(case['test_name'], used)}():",
+            f"    status, body, latency_ms = _request(",
+            f"        {case['method']!r}, {case['endpoint']!r},",
+            f"        body={case['test_data']!r}, headers={case.get('headers')!r})",
+            f"    assert status == {expected['status_code']!r}, (",
+            f"        f\"expected {expected['status_code']}, got {{status}}: {{body[:500]}}\")",
+        ]
+        if expected.get("json_contains") is not None:
+            lines += [
+                f"    assert _json_subset({expected['json_contains']!r},",
+                "                        json.loads(body)), body[:500]",
+            ]
+        if expected.get("max_response_ms") is not None:
+            lines.append(
+                f"    assert latency_ms <= {float(expected['max_response_ms'])!r}, "
+                "f\"too slow: {latency_ms:.0f} ms\"")
+    return "\n".join(lines) + "\n"

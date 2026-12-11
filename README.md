@@ -48,18 +48,26 @@ is git-ignored.
    to test.
 2. **API specification** — describe endpoints in plain text (prefilled with
    the demo spec). Click **Generate Tests**. The source (Gemini / built-in)
-   is shown next to the button.
+   is shown next to the button. Or skip writing a spec: use **Import
+   OpenAPI / Swagger** below it — paste an OpenAPI 3.x / Swagger 2.0 JSON
+   document (or its URL, or click **Try sample OpenAPI**) and test cases,
+   the spec text and the base URL are filled in straight from the document.
 3. Review the generated cases, untick any you don't want, or edit them as
    JSON under “Edit as JSON”.
 4. **▶ Run Selected Tests** — results show total/passed/failed/errors,
    pass-rate bar, average latency, and per-test expected vs actual status
-   with expandable responses. Export the report as JSON or CSV.
+   with expandable responses. Export the report as JSON or CSV, or click
+   **Export as pytest** to download the selected cases as a runnable
+   `test_api_generated.py` (stdlib only — `pip install pytest`, then
+   `python -m pytest test_api_generated.py -q`; override the target with
+   the `BASE_URL` env var).
 5. **Save suite** to reuse a set of cases later; load/delete suites from the
    dropdown.
 6. **Manual request** — a mini-Postman for one-off calls (method, URL,
    headers JSON, body JSON).
-7. **Run history** — every run is saved to SQLite; view, export (JSON/CSV)
-   or delete past runs.
+7. **Run history** — every run is saved to SQLite; a pass-rate trend chart
+   shows the last 10 runs, and you can view, export (JSON/CSV) or delete
+   past runs.
 
 Demo credentials: `user@example.com` / `ValidPassword123`
 (returns `{"token": "demo-token-12345"}`).
@@ -67,6 +75,11 @@ Demo credentials: `user@example.com` / `ValidPassword123`
 ## Features
 
 - Test generation from a spec — Gemini AI or built-in fallback
+- OpenAPI 3.x / Swagger 2.0 import (paste JSON or fetch from URL): happy-path,
+  missing-required-field and documented-404 cases built from the document
+- Export selected cases as a runnable pytest file (stdlib `urllib`, no
+  `requests` dependency)
+- Pass-rate trend chart over the last 10 runs in the history section
 - Test runner: GET/POST/PUT/PATCH/DELETE, path or full-URL endpoints,
   `{{base_url}}` substitution, per-case headers, latency measurement,
   assertions on status code, optional `json_contains` subset match and
@@ -85,6 +98,8 @@ Demo credentials: `user@example.com` / `ValidPassword123`
 | GET | `/` | Dashboard |
 | GET | `/api/health` | `{status, gemini_configured, version}` |
 | POST | `/api/generate-tests` | `{api_specification, count?}` → `{source, test_cases, notice?}` |
+| POST | `/api/import-openapi` | `{openapi}` / `{text}` / `{url}` → `{title, version, base_url_suggestion, spec_text, test_cases, endpoint_count}` |
+| POST | `/api/export-pytest` | `{base_url, test_cases, headers?}` → downloadable `test_api_generated.py` |
 | POST | `/api/run-tests` | `{base_url, test_cases, headers?, timeout_seconds?}` → run report (saved to history) |
 | POST | `/api/request` | `{method, url, headers?, body?}` → single manual request |
 | GET | `/api/history?limit=50` | Past runs, newest first |
@@ -143,7 +158,7 @@ python -m pytest -q
 
 ```
 app.py                  Flask app: dashboard + JSON APIs + /demo/*
-core.py                 Shared logic: generators, runner, demo behaviour
+core.py                 Shared logic: generators, OpenAPI import, pytest export, runner, demo
 db.py                   SQLite history + suites (stdlib only)
 demo_api.py             Standalone demo API on port 8081
 run_ai_tests.py         CLI generate + run + report
@@ -152,6 +167,8 @@ static/styles.css       Dashboard styles (no CDN)
 static/app.js           Dashboard logic
 api_specification.txt   Demo API spec used by the CLI / generator
 tests/test_app.py       Pytest suite
+tests/test_features.py  OpenAPI import / pytest export / rate-limit tests
+.github/workflows/ci.yml  GitHub Actions CI (pytest on push/PR to main)
 requirements.txt        Flask (+ gunicorn for deployment)
 .env.example            Optional config template
 ```

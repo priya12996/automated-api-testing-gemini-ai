@@ -71,6 +71,81 @@ $("applyJsonBtn").onclick = () => {
   } catch (e) { showError("Invalid test-case JSON: " + e.message); }
 };
 
+/* ---------- OpenAPI / Swagger import ---------- */
+const SAMPLE_OPENAPI = {
+  openapi: "3.0.0",
+  info: { title: "Demo API", version: "1.0.0" },
+  servers: [{ url: window.location.origin + "/demo" }],
+  paths: {
+    "/login": { post: {
+      summary: "Login with valid credentials",
+      requestBody: { required: true, content: { "application/json": {
+        schema: { $ref: "#/components/schemas/LoginRequest" } } } },
+      responses: { "200": { description: "OK" }, "400": { description: "Bad request" },
+                   "401": { description: "Unauthorized" } } } },
+    "/users": { get: { summary: "List users",
+      responses: { "200": { description: "OK" } } } },
+    "/health": { get: { summary: "Health check",
+      responses: { "200": { description: "OK" } } } },
+  },
+  components: { schemas: { LoginRequest: {
+    type: "object", required: ["email", "password"],
+    properties: {
+      email: { type: "string", format: "email", example: "user@example.com" },
+      password: { type: "string", format: "password", example: "ValidPassword123" },
+    } } } },
+};
+
+$("sampleOpenapiBtn").onclick = () => {
+  $("openapiText").value = JSON.stringify(SAMPLE_OPENAPI, null, 2);
+  $("openapiUrl").value = "";
+  $("importNotice").textContent = "Sample loaded — now click Import OpenAPI.";
+};
+
+$("importOpenapiBtn").onclick = async () => {
+  showError(""); $("importOpenapiBtn").disabled = true;
+  $("importNotice").textContent = "Importing…";
+  try {
+    const url = $("openapiUrl").value.trim();
+    const payload = url ? { url } : { text: $("openapiText").value };
+    if (!url && !$("openapiText").value.trim())
+      throw new Error("Paste OpenAPI JSON or enter its URL first (or try the sample).");
+    const data = await api("/api/import-openapi", {
+      method: "POST", body: JSON.stringify(payload) });
+    if (data.base_url_suggestion && /^https?:\/\//.test(data.base_url_suggestion))
+      $("baseUrl").value = data.base_url_suggestion;
+    if (data.spec_text) $("spec").value = data.spec_text;
+    testCases = data.test_cases;
+    renderCases();
+    $("importNotice").textContent =
+      `Imported “${data.title}” — ${data.endpoint_count} endpoints, ` +
+      `${data.test_cases.length} test cases ready below.`;
+    $("sourceNotice").textContent = "Source: OpenAPI import";
+  } catch (e) { showError(e.message); $("importNotice").textContent = ""; }
+  finally { $("importOpenapiBtn").disabled = false; }
+};
+
+/* ---------- export selected cases as a pytest file ---------- */
+async function exportPytest() {
+  const checked = [...document.querySelectorAll(".caseCheck:checked")]
+    .map((cb) => testCases[Number(cb.dataset.i)]);
+  const selected = checked.length ? checked : testCases;
+  if (!selected.length) return showError("Generate or import test cases first.");
+  showError("");
+  try {
+    const res = await fetch("/api/export-pytest", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base_url: $("baseUrl").value.trim(), test_cases: selected }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `Export failed (${res.status})`);
+    }
+    download("test_api_generated.py", await res.text(), "text/x-python");
+  } catch (e) { showError(e.message); }
+}
+document.querySelectorAll(".exportPytestBtn").forEach((b) => b.onclick = exportPytest);
+
 /* ---------- run ---------- */
 function renderReport(report) {
   lastReport = report;
@@ -188,9 +263,26 @@ $("sendBtn").onclick = async () => {
 };
 
 /* ---------- history ---------- */
+function renderTrend(runs) {
+  const recent = runs.slice(0, 10).reverse();  // oldest -> newest
+  $("trendChart").hidden = recent.length === 0;
+  if (!recent.length) return;
+  $("trendCount").textContent = recent.length;
+  $("trendBars").innerHTML = recent.map((r) => {
+    const pct = Math.max(0, Math.min(100, Number(r.pass_rate) || 0));
+    const cls = pct >= 80 ? "good" : pct >= 50 ? "mid" : "bad";
+    return `<div class="trend-col" title="Run #${r.id} · ${esc(r.created_at)} · ` +
+      `${r.passed}/${r.total} passed (${pct}%)">
+      <span class="trend-pct">${pct}%</span>
+      <div class="trend-bar ${cls}" style="height:${Math.max(4, pct)}%"></div>
+      <span class="trend-id">#${r.id}</span></div>`;
+  }).join("");
+}
+
 async function refreshHistory() {
   try {
     const { runs } = await api("/api/history?limit=20");
+    renderTrend(runs);
     $("historyList").innerHTML = runs.length ? runs.map((r) => `
       <div class="run">
         <span class="grow"><strong>#${r.id}</strong> ${esc(r.created_at)} ·
@@ -208,7 +300,10 @@ async function refreshHistory() {
       await api(`/api/history/${b.dataset.del}`, { method: "DELETE" });
       refreshHistory(); refreshBadges();
     });
-  } catch (e) { $("historyList").innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+  } catch (e) {
+    $("trendChart").hidden = true;
+    $("historyList").innerHTML = `<p class="error">${esc(e.message)}</p>`;
+  }
 }
 $("refreshHistoryBtn").onclick = refreshHistory;
 

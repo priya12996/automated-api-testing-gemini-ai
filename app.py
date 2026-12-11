@@ -118,6 +118,58 @@ def generate_tests():
     return jsonify(result)
 
 
+# --- OpenAPI / Swagger import + pytest export -------------------------------
+
+@app.post("/api/import-openapi")
+def import_openapi():
+    data = json_body()
+    if data is None:
+        return error("JSON body is required: send {openapi}, {text} or {url}")
+    try:
+        if isinstance(data.get("openapi"), dict):
+            result = core.parse_openapi(data["openapi"])
+        elif isinstance(data.get("text"), str) and data["text"].strip():
+            try:
+                doc = json.loads(data["text"])
+            except ValueError:
+                return error("text is not valid JSON (YAML specs are not "
+                             "supported; paste the JSON instead)")
+            result = core.parse_openapi(doc)
+        elif isinstance(data.get("url"), str) and data["url"].strip():
+            result = core.fetch_openapi_url(data["url"])
+        else:
+            return error("Send one of: {openapi: <object>}, {text: <JSON string>} "
+                         "or {url: <https://.../openapi.json>}")
+    except ValueError as exc:
+        return error(str(exc))
+    return jsonify(result)
+
+
+@app.post("/api/export-pytest")
+def export_pytest():
+    data = json_body()
+    if data is None:
+        return error("JSON body is required")
+    base_url = str(data.get("base_url") or "").strip()
+    if not base_url.startswith(("http://", "https://")):
+        return error("base_url must start with http:// or https://")
+    cases = data.get("test_cases")
+    if not isinstance(cases, list) or not cases:
+        return error("test_cases must be a non-empty list")
+    if len(cases) > 100:
+        return error("At most 100 test cases per export")
+    headers = data.get("headers") or {}
+    if not isinstance(headers, dict):
+        return error("headers must be a JSON object")
+    try:
+        normalised = [core.normalise_case(c) for c in cases]
+    except ValueError as exc:
+        return error(str(exc))
+    code = core.generate_pytest(base_url, normalised, headers)
+    return Response(code, mimetype="text/x-python", headers={
+        "Content-Disposition": "attachment; filename=test_api_generated.py"})
+
+
 # --- Test runner ------------------------------------------------------------
 
 @app.post("/api/run-tests")
