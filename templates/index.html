@@ -24,7 +24,7 @@
   <section class="card">
     <h2>1 · Generate &amp; run tests</h2>
     <label>Base URL
-      <input id="baseUrl" value="http://127.0.0.1:5000/demo">
+      <input id="baseUrl" value="/demo">
     </label>
     <label>API specification
       <textarea id="spec" rows="9">Demo API (base URL ends with /demo)
@@ -100,7 +100,7 @@ GET /health
         <option>GET</option><option selected>POST</option><option>PUT</option>
         <option>PATCH</option><option>DELETE</option>
       </select>
-      <input id="mUrl" value="http://127.0.0.1:5000/demo/login" class="grow">
+      <input id="mUrl" value="/demo/login" class="grow">
       <button id="sendBtn" class="primary">Send</button>
     </div>
     <label>Headers (JSON)

@@ -7,6 +7,7 @@ No third-party dependencies here: HTTP calls use urllib from the stdlib.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -319,11 +320,24 @@ ALLOWED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
 
 
 def check_url_allowed(url: str) -> None:
-    """Block cloud-metadata endpoints (SSRF guard). Localhost stays allowed
-    because testing the built-in demo API is a core use case."""
+    """SSRF guard. Cloud-metadata endpoints are always blocked. Localhost /
+    private targets stay allowed for local use (testing the built-in demo
+    API is a core use case), but a public deployment should set
+    ALLOW_PRIVATE_TARGETS=false (render.yaml does) so visitors cannot make
+    the server call internal addresses."""
     host = (urllib.parse.urlparse(url).hostname or "").lower()
     if host in BLOCKED_HOSTS:
         raise ValueError(f"Requests to {host} are blocked")
+    if os.environ.get("ALLOW_PRIVATE_TARGETS", "true").lower() in ("false", "0", "no"):
+        if host in ("localhost",) or host.endswith(".local"):
+            raise ValueError("Requests to local/private addresses are blocked on this deployment")
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None and (ip.is_private or ip.is_loopback or ip.is_link_local
+                               or ip.is_reserved or ip.is_unspecified):
+            raise ValueError("Requests to local/private addresses are blocked on this deployment")
 
 
 def resolve_url(base_url: str, endpoint: str) -> str:

@@ -1,0 +1,23 @@
+# Render Blueprint - deploy this repo as a free web service.
+# Render dashboard -> New -> Blueprint -> connect this GitHub repo -> Apply.
+services:
+  - type: web
+    name: automated-api-testing
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      # Public deployment: visitors must not make the server call
+      # localhost / private-network addresses.
+      - key: ALLOW_PRIVATE_TARGETS
+        value: "false"
+      # Optional. Leave empty to use the built-in generator, or paste a
+      # Gemini key in the Render dashboard (never commit it to git).
+      # Note: anyone using the live site would spend this key's quota.
+      - key: GEMINI_API_KEY
+        sync: false

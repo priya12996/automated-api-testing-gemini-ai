@@ -153,15 +153,40 @@ requirements.txt        Flask (+ gunicorn for deployment)
 .env.example            Optional config template
 ```
 
-## Deployment
+## Deployment (free, on Render)
+
+This repo includes a `render.yaml` Blueprint, so deploying takes about
+two minutes and needs no credit card:
+
+1. Go to [render.com](https://render.com) and sign up / log in **with GitHub**.
+2. Click **New + → Blueprint**.
+3. Connect this repository (`automated-api-testing-gemini-ai`) and click
+   **Apply**. Render reads `render.yaml` and configures everything
+   (free plan, Singapore region, health check on `/api/health`).
+4. It will ask for `GEMINI_API_KEY` — you can leave it **blank** (the
+   built-in generator works fine) or paste a key. Warning: on a public
+   site, every visitor's generation would spend *your* key's quota, so
+   blank is the safer default for a portfolio demo.
+5. Wait for the first build (a few minutes). Your live URL will look like
+   `https://automated-api-testing.onrender.com`. Every future push to
+   `main` redeploys automatically.
+
+Free-tier notes: the service sleeps after ~15 minutes without traffic and
+takes about a minute to wake on the next visit — normal for free hosting.
+History is stored in SQLite at `DATABASE_PATH` (default
+`instance/history.db`); on Render's ephemeral disk it resets when the
+service restarts/redeploys. The Blueprint sets
+`ALLOW_PRIVATE_TARGETS=false`, so visitors cannot make the server call
+localhost/private addresses (the built-in demo is reached via the public
+URL, so it still works).
+
+Any other host works too:
 
 ```bash
 gunicorn app:app --bind 0.0.0.0:$PORT
 ```
 
 Set `GEMINI_API_KEY` in your host's environment settings, never in code.
-History is stored in SQLite at `DATABASE_PATH` (default `instance/history.db`);
-on hosts with ephemeral disks it resets on redeploy.
 
 ## Security notes
 

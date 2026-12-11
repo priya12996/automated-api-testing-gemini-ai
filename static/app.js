@@ -212,4 +212,9 @@ async function refreshHistory() {
 }
 $("refreshHistoryBtn").onclick = refreshHistory;
 
+/* Default target = this server's own demo API, so it works both locally
+   (127.0.0.1:5000) and on the live deployment (your-app.onrender.com). */
+$("baseUrl").value = window.location.origin + "/demo";
+$("mUrl").value = window.location.origin + "/demo/login";
+
 refreshBadges(); refreshHistory(); refreshSuites();
