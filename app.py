@@ -14,6 +14,8 @@ import csv
 import io
 import json
 import os
+import time
+from collections import defaultdict, deque
 
 from flask import Flask, Response, jsonify, render_template, request
 
@@ -77,8 +79,32 @@ def demo_register():
 
 # --- Test generation --------------------------------------------------------
 
+# Simple per-IP rate limit so a public deployment's Gemini quota cannot be
+# drained by one visitor (in-memory; resets on restart).
+_generate_hits: dict[str, deque] = defaultdict(deque)
+
+
+def _generate_rate_limited() -> bool:
+    limit = int(os.environ.get("GENERATE_RATE_LIMIT_PER_HOUR", "30"))
+    if limit <= 0:
+        return False
+    ip = (request.headers.get("X-Forwarded-For", request.remote_addr or "?")
+          .split(",")[0].strip())
+    now = time.time()
+    hits = _generate_hits[ip]
+    while hits and hits[0] < now - 3600:
+        hits.popleft()
+    if len(hits) >= limit:
+        return True
+    hits.append(now)
+    return False
+
+
 @app.post("/api/generate-tests")
 def generate_tests():
+    if _generate_rate_limited():
+        return error("Too many generation requests from your IP this hour; "
+                     "please try again later", 429)
     data = json_body()
     if data is None or not str(data.get("api_specification") or "").strip():
         return error("api_specification (non-empty string) is required")
