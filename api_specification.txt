@@ -1,26 +1,24 @@
-API Name: Demo Login API
+Demo API specification
+======================
+The main app (app.py) serves this demo API under /demo, so with the
+default base URL http://127.0.0.1:5000/demo the endpoints below are
+relative to that base. demo_api.py serves the same API standalone on
+port 8081 (base URL http://127.0.0.1:8081).
 
-Base URL: http://127.0.0.1:8081
+POST /login
+  Request body (JSON): {"email": "user@example.com", "password": "ValidPassword123"}
+  200 {"token": "demo-token-12345", "message": "Login successful"} for valid credentials
+  401 {"error": "Invalid email or password"} for wrong email or password
+  400 {"error": "email and password are required"} for missing/empty fields
 
-Endpoint: /login
+GET /users
+  200 {"users": [{"id": 1, "name": "Demo User", "email": "user@example.com", "role": "admin"}, ...]}
 
-HTTP Method: POST
+POST /register
+  Request body (JSON): {"name": "Test User", "email": "new@example.com", "password": "ValidPassword123"}
+  201 {"message": "Registered successfully", "user": {...}} on success
+  400 for missing fields, invalid email, or password shorter than 8 characters
+  409 {"error": "email is already registered"} if the email already exists
 
-Content-Type: application/json
-
-Request body:
-{
-  "email": "user@example.com",
-  "password": "ValidPassword123"
-}
-
-Expected behavior:
-- Return HTTP 200 when email is user@example.com and password is ValidPassword123.
-- Return HTTP 401 when credentials are incorrect.
-- Return HTTP 400 when the email or password is missing.
-- Return HTTP 400 when the request body is not a JSON object.
-
-Generate test cases with these fields:
-test_name, method, endpoint, test_data, expected_result.
-
-The expected_result must contain status_code as an integer. Use /login as the endpoint path and POST as the method. Use test_data as the JSON request body.
+GET /health
+  200 {"status": "ok", "service": "demo-api"}

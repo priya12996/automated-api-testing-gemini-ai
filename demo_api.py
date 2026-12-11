@@ -1,27 +1,51 @@
+"""Standalone demo API (port 8081) - the original demo, kept runnable.
 
-from flask import Flask, request, jsonify
+The main app (app.py) already includes this API under /demo/*, so you
+only need this file if you want the demo as a separate service, e.g.
+to practise testing an "external" API.
+
+    python demo_api.py     # http://127.0.0.1:8081
+
+Demo login: user@example.com / ValidPassword123
+"""
+from flask import Flask, jsonify, request
+
+import core
 
 app = Flask(__name__)
 
 
-@app.route("/login", methods=["POST"])
+@app.get("/")
+def info():
+    return jsonify({
+        "service": "demo-api",
+        "endpoints": ["GET /health", "POST /login", "GET /users", "POST /register"],
+        "demo_credentials": {"email": core.DEMO_EMAIL, "password": core.DEMO_PASSWORD},
+    })
+
+
+@app.get("/health")
+def health():
+    return jsonify({"status": "ok", "service": "demo-api"})
+
+
+@app.post("/login")
 def login():
-    data = request.get_json(silent=True)
+    status, body = core.demo_login(request.get_json(silent=True))
+    return jsonify(body), status
 
-    if not isinstance(data, dict):
-        return jsonify({"error": "JSON object required"}), 400
 
-    email = data.get("email")
-    password = data.get("password")
+@app.get("/users")
+def users():
+    return jsonify({"users": core.demo_users()})
 
-    if not email or not password:
-        return jsonify({"error": "Email and password required"}), 400
 
-    if email == "user@example.com" and password == "ValidPassword123":
-        return jsonify({"token": "demo-token"}), 200
-
-    return jsonify({"error": "Invalid credentials"}), 401
+@app.post("/register")
+def register():
+    status, body = core.demo_register(request.get_json(silent=True))
+    return jsonify(body), status
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=8081, debug=False)
+    print("Demo API running at http://127.0.0.1:8081")
+    app.run(host="127.0.0.1", port=8081)

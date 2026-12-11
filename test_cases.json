@@ -1,114 +1,197 @@
 [
   {
-    "endpoint": "/login",
-    "expected_result": {
-      "status_code": 200
-    },
+    "test_name": "Valid login succeeds",
     "method": "POST",
+    "endpoint": "/login",
     "test_data": {
       "email": "user@example.com",
       "password": "ValidPassword123"
     },
-    "test_name": "Successful Login with Valid Credentials"
+    "expected_result": {
+      "status_code": 200,
+      "max_response_ms": 5000,
+      "json_contains": {
+        "token": "demo-token-12345"
+      }
+    }
   },
   {
-    "endpoint": "/login",
-    "expected_result": {
-      "status_code": 401
-    },
+    "test_name": "Wrong password is rejected",
     "method": "POST",
+    "endpoint": "/login",
     "test_data": {
       "email": "user@example.com",
       "password": "WrongPassword123"
     },
-    "test_name": "Login Failure with Incorrect Password"
+    "expected_result": {
+      "status_code": 401,
+      "max_response_ms": 5000
+    }
   },
   {
-    "endpoint": "/login",
-    "expected_result": {
-      "status_code": 401
-    },
+    "test_name": "Unknown email is rejected",
     "method": "POST",
+    "endpoint": "/login",
     "test_data": {
-      "email": "wronguser@example.com",
+      "email": "nobody@example.com",
       "password": "ValidPassword123"
     },
-    "test_name": "Login Failure with Incorrect Email"
+    "expected_result": {
+      "status_code": 401,
+      "max_response_ms": 5000
+    }
   },
   {
-    "endpoint": "/login",
-    "expected_result": {
-      "status_code": 400
-    },
+    "test_name": "Missing password returns 400",
     "method": "POST",
-    "test_data": {
-      "password": "ValidPassword123"
-    },
-    "test_name": "Login Failure with Missing Email Field"
-  },
-  {
     "endpoint": "/login",
-    "expected_result": {
-      "status_code": 400
-    },
-    "method": "POST",
     "test_data": {
       "email": "user@example.com"
     },
-    "test_name": "Login Failure with Missing Password Field"
+    "expected_result": {
+      "status_code": 400,
+      "max_response_ms": 5000
+    }
   },
   {
-    "endpoint": "/login",
-    "expected_result": {
-      "status_code": 400
-    },
+    "test_name": "Missing email returns 400",
     "method": "POST",
-    "test_data": {},
-    "test_name": "Login Failure with Empty JSON Object"
-  },
-  {
     "endpoint": "/login",
-    "expected_result": {
-      "status_code": 400
-    },
-    "method": "POST",
-    "test_data": "This is a plain string, not an object",
-    "test_name": "Login Failure with Non-Object JSON Body (String)"
-  },
-  {
-    "endpoint": "/login",
-    "expected_result": {
-      "status_code": 400
-    },
-    "method": "POST",
-    "test_data": [
-      "user@example.com",
-      "ValidPassword123"
-    ],
-    "test_name": "Login Failure with Non-Object JSON Body (Array)"
-  },
-  {
-    "endpoint": "/login",
-    "expected_result": {
-      "status_code": 400
-    },
-    "method": "POST",
     "test_data": {
-      "email": null,
       "password": "ValidPassword123"
     },
-    "test_name": "Login Failure with Null Email Value"
+    "expected_result": {
+      "status_code": 400,
+      "max_response_ms": 5000
+    }
   },
   {
-    "endpoint": "/login",
-    "expected_result": {
-      "status_code": 400
-    },
+    "test_name": "Empty body returns 400",
     "method": "POST",
+    "endpoint": "/login",
+    "test_data": {},
+    "expected_result": {
+      "status_code": 400,
+      "max_response_ms": 5000
+    }
+  },
+  {
+    "test_name": "Empty email returns 400",
+    "method": "POST",
+    "endpoint": "/login",
+    "test_data": {
+      "email": "",
+      "password": "ValidPassword123"
+    },
+    "expected_result": {
+      "status_code": 400,
+      "max_response_ms": 5000
+    }
+  },
+  {
+    "test_name": "Empty password returns 400",
+    "method": "POST",
+    "endpoint": "/login",
     "test_data": {
       "email": "user@example.com",
-      "password": null
+      "password": ""
     },
-    "test_name": "Login Failure with Null Password Value"
+    "expected_result": {
+      "status_code": 400,
+      "max_response_ms": 5000
+    }
+  },
+  {
+    "test_name": "SQL-injection style email is rejected",
+    "method": "POST",
+    "endpoint": "/login",
+    "test_data": {
+      "email": "' OR '1'='1",
+      "password": "ValidPassword123"
+    },
+    "expected_result": {
+      "status_code": 401,
+      "max_response_ms": 5000
+    }
+  },
+  {
+    "test_name": "Very long password is rejected",
+    "method": "POST",
+    "endpoint": "/login",
+    "test_data": {
+      "email": "user@example.com",
+      "password": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "expected_result": {
+      "status_code": 401,
+      "max_response_ms": 5000
+    }
+  },
+  {
+    "test_name": "GET /users succeeds",
+    "method": "GET",
+    "endpoint": "/users",
+    "test_data": null,
+    "expected_result": {
+      "status_code": 200,
+      "max_response_ms": 5000
+    }
+  },
+  {
+    "test_name": "POST /register with valid data",
+    "method": "POST",
+    "endpoint": "/register",
+    "test_data": {
+      "email": "user1797017911@example.com",
+      "password": "ValidPassword123",
+      "users": "test-value",
+      "id": 1,
+      "name": "Test User",
+      "role": "test-value",
+      "user": "test-value",
+      "status": "test-value"
+    },
+    "expected_result": {
+      "status_code": 201,
+      "max_response_ms": 5000
+    }
+  },
+  {
+    "test_name": "POST /register with empty body is rejected",
+    "method": "POST",
+    "endpoint": "/register",
+    "test_data": {},
+    "expected_result": {
+      "status_code": 400,
+      "max_response_ms": 5000
+    }
+  },
+  {
+    "test_name": "POST /register missing 'email' is rejected",
+    "method": "POST",
+    "endpoint": "/register",
+    "test_data": {
+      "password": "ValidPassword123",
+      "users": "test-value",
+      "id": 1,
+      "name": "Test User",
+      "role": "test-value",
+      "user": "test-value",
+      "status": "test-value"
+    },
+    "expected_result": {
+      "status_code": 400,
+      "max_response_ms": 5000
+    }
+  },
+  {
+    "test_name": "GET /health succeeds",
+    "method": "GET",
+    "endpoint": "/health",
+    "test_data": null,
+    "expected_result": {
+      "status_code": 200,
+      "max_response_ms": 5000
+    }
   }
 ]

@@ -1,0 +1,215 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+let testCases = [];       // current generated/loaded cases
+let lastReport = null;    // last run report (for export)
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function showError(msg) {
+  const el = $("genError");
+  el.textContent = msg; el.hidden = !msg;
+}
+
+/* ---------- header badges ---------- */
+async function refreshBadges() {
+  try {
+    const h = await api("/api/health");
+    $("healthBadge").textContent = "● server ok";
+    $("healthBadge").classList.add("ok");
+    $("geminiBadge").textContent = h.gemini_configured
+      ? "Gemini: configured" : "Gemini: not set (built-in generator)";
+    const s = await api("/api/stats");
+    $("statsBadge").textContent =
+      `${s.total_runs} runs · ${s.total_tests} tests · ${s.pass_rate}% pass`;
+  } catch { $("healthBadge").textContent = "● server unreachable"; }
+}
+
+/* ---------- generate ---------- */
+function renderCases() {
+  $("casesWrap").hidden = testCases.length === 0;
+  $("casesCount").textContent = `(${testCases.length})`;
+  $("casesJson").value = JSON.stringify(testCases, null, 2);
+  $("casesList").innerHTML = testCases.map((c, i) => `
+    <li><input type="checkbox" class="caseCheck" data-i="${i}" checked>
+      <span class="method">${esc(c.method)}</span> <code>${esc(c.endpoint)}</code>
+      <span>${esc(c.test_name)}</span>
+      <span class="muted">→ ${esc(c.expected_result?.status_code)}</span></li>`).join("");
+}
+
+$("generateBtn").onclick = async () => {
+  showError(""); $("generateBtn").disabled = true;
+  $("sourceNotice").textContent = "Generating…";
+  try {
+    const data = await api("/api/generate-tests", {
+      method: "POST",
+      body: JSON.stringify({ api_specification: $("spec").value }),
+    });
+    testCases = data.test_cases;
+    $("sourceNotice").textContent =
+      `Source: ${data.source === "gemini" ? "Gemini AI" : "built-in generator"}` +
+      (data.notice ? ` — ${data.notice}` : "");
+    renderCases();
+  } catch (e) { showError(e.message); $("sourceNotice").textContent = ""; }
+  finally { $("generateBtn").disabled = false; }
+};
+
+$("applyJsonBtn").onclick = () => {
+  try {
+    const parsed = JSON.parse($("casesJson").value);
+    if (!Array.isArray(parsed)) throw new Error("JSON must be a list of test cases");
+    testCases = parsed; renderCases(); showError("");
+  } catch (e) { showError("Invalid test-case JSON: " + e.message); }
+};
+
+/* ---------- run ---------- */
+function renderReport(report) {
+  lastReport = report;
+  $("resultsCard").hidden = false;
+  $("stTotal").textContent = report.total;
+  $("stPassed").textContent = report.passed;
+  $("stFailed").textContent = report.failed;
+  $("stErrors").textContent = report.errors;
+  $("stLatency").textContent =
+    report.avg_latency_ms == null ? "–" : `${report.avg_latency_ms} ms`;
+  $("passBar").style.width = `${report.pass_rate}%`;
+  $("passRateText").textContent =
+    `Pass rate ${report.pass_rate}%` + (report.run_id ? ` · saved as run #${report.run_id}` : "");
+  $("resultsList").innerHTML = report.results.map((r) => `
+    <div class="result">
+      <span class="pill ${esc(r.result)}">${esc(r.result.toUpperCase())}</span>
+      <span class="method">${esc(r.method)}</span> ${esc(r.test_name)}
+      <div class="muted">${esc(r.url)} · expected ${esc(r.expected_status)},
+        got ${esc(r.actual_status ?? "—")} · ${esc(r.latency_ms ?? "—")} ms</div>
+      ${r.error ? `<div class="error">${esc(r.error)}</div>` : ""}
+      ${r.response_preview ? `<details><summary>Response</summary>
+        <pre>${esc(r.response_preview)}</pre></details>` : ""}
+    </div>`).join("");
+  $("resultsCard").scrollIntoView({ behavior: "smooth" });
+}
+
+$("runBtn").onclick = async () => {
+  const selected = [...document.querySelectorAll(".caseCheck:checked")]
+    .map((cb) => testCases[Number(cb.dataset.i)]);
+  if (!selected.length) return showError("Select at least one test case to run.");
+  showError(""); $("runBtn").disabled = true;
+  try {
+    const report = await api("/api/run-tests", {
+      method: "POST",
+      body: JSON.stringify({ base_url: $("baseUrl").value.trim(), test_cases: selected }),
+    });
+    renderReport(report);
+    refreshHistory(); refreshBadges();
+  } catch (e) { showError(e.message); }
+  finally { $("runBtn").disabled = false; }
+};
+
+/* ---------- export current report (client-side) ---------- */
+function download(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
+}
+$("exportJsonBtn").onclick = () => lastReport &&
+  download("test-report.json", JSON.stringify(lastReport, null, 2), "application/json");
+$("exportCsvBtn").onclick = () => {
+  if (!lastReport) return;
+  const rows = [["test_name", "method", "url", "expected_status", "actual_status", "result", "latency_ms"]];
+  for (const r of lastReport.results)
+    rows.push([r.test_name, r.method, r.url, r.expected_status, r.actual_status, r.result, r.latency_ms]);
+  download("test-report.csv",
+    rows.map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n"),
+    "text/csv");
+};
+
+/* ---------- suites ---------- */
+async function refreshSuites() {
+  try {
+    const { suites } = await api("/api/suites");
+    $("suiteSelect").innerHTML = `<option value="">— choose —</option>` +
+      suites.map((s) => `<option value="${s.id}">${esc(s.name)} (${s.test_cases.length} cases)</option>`).join("");
+  } catch { /* non-fatal */ }
+}
+$("saveSuiteBtn").onclick = async () => {
+  const name = $("suiteName").value.trim();
+  if (!name) return showError("Give the suite a name first.");
+  try {
+    await api("/api/suites", { method: "POST", body: JSON.stringify({
+      name, base_url: $("baseUrl").value.trim(), test_cases: testCases }) });
+    $("sourceNotice").textContent = `Suite “${name}” saved.`;
+    refreshSuites();
+  } catch (e) { showError(e.message); }
+};
+$("loadSuiteBtn").onclick = async () => {
+  const id = $("suiteSelect").value;
+  if (!id) return showError("Choose a suite to load.");
+  try {
+    const suite = await api(`/api/suites/${id}`);
+    testCases = suite.test_cases;
+    if (suite.base_url) $("baseUrl").value = suite.base_url;
+    renderCases();
+  } catch (e) { showError(e.message); }
+};
+$("deleteSuiteBtn").onclick = async () => {
+  const id = $("suiteSelect").value;
+  if (!id) return showError("Choose a suite to delete.");
+  try { await api(`/api/suites/${id}`, { method: "DELETE" }); refreshSuites(); }
+  catch (e) { showError(e.message); }
+};
+
+/* ---------- manual request ---------- */
+$("sendBtn").onclick = async () => {
+  $("sendBtn").disabled = true; $("manualMeta").textContent = "Sending…";
+  try {
+    const headers = JSON.parse($("mHeaders").value || "{}");
+    const bodyText = $("mBody").value.trim();
+    const body = bodyText ? JSON.parse(bodyText) : null;
+    const data = await api("/api/request", { method: "POST", body: JSON.stringify({
+      method: $("mMethod").value, url: $("mUrl").value.trim(), headers, body }) });
+    $("manualMeta").textContent =
+      `Status ${data.status} · ${data.latency_ms} ms` + (data.truncated ? " · body truncated" : "");
+    $("manualOut").hidden = false;
+    $("manualOut").textContent = data.json
+      ? JSON.stringify(data.json, null, 2) : data.body;
+  } catch (e) {
+    $("manualMeta").textContent = "";
+    $("manualOut").hidden = false;
+    $("manualOut").textContent = "Error: " + e.message;
+  } finally { $("sendBtn").disabled = false; }
+};
+
+/* ---------- history ---------- */
+async function refreshHistory() {
+  try {
+    const { runs } = await api("/api/history?limit=20");
+    $("historyList").innerHTML = runs.length ? runs.map((r) => `
+      <div class="run">
+        <span class="grow"><strong>#${r.id}</strong> ${esc(r.created_at)} ·
+          ${esc(r.base_url)} · ${r.passed}/${r.total} passed (${r.pass_rate}%)</span>
+        <button data-view="${r.id}">View</button>
+        <a href="/api/history/${r.id}/export?format=json"><button>JSON</button></a>
+        <a href="/api/history/${r.id}/export?format=csv"><button>CSV</button></a>
+        <button class="danger" data-del="${r.id}">Delete</button>
+      </div>`).join("") : `<p class="muted">No runs yet.</p>`;
+    document.querySelectorAll("[data-view]").forEach((b) => b.onclick = async () => {
+      const run = await api(`/api/history/${b.dataset.view}`);
+      renderReport({ ...run.report, run_id: run.id });
+    });
+    document.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
+      await api(`/api/history/${b.dataset.del}`, { method: "DELETE" });
+      refreshHistory(); refreshBadges();
+    });
+  } catch (e) { $("historyList").innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+}
+$("refreshHistoryBtn").onclick = refreshHistory;
+
+refreshBadges(); refreshHistory(); refreshSuites();

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Automated API Testing</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>🧪 Automated API Testing</h1>
+    <p class="sub">Generate tests from a spec, run them, and track results — Gemini AI optional.</p>
+  </div>
+  <div class="badges">
+    <span id="healthBadge" class="badge">checking…</span>
+    <span id="geminiBadge" class="badge">Gemini: …</span>
+    <span id="statsBadge" class="badge" title="All-time stats"></span>
+  </div>
+</header>
+
+<main>
+  <!-- Generate + run -->
+  <section class="card">
+    <h2>1 · Generate &amp; run tests</h2>
+    <label>Base URL
+      <input id="baseUrl" value="http://127.0.0.1:5000/demo">
+    </label>
+    <label>API specification
+      <textarea id="spec" rows="9">Demo API (base URL ends with /demo)
+
+POST /login
+  Body: {"email": "user@example.com", "password": "ValidPassword123"}
+  200 {"token": "demo-token-12345"} for valid credentials
+  401 for wrong email/password, 400 for missing fields
+
+GET /users
+  200 {"users": [...]}
+
+POST /register
+  Body: {"name": "Test User", "email": "new@example.com", "password": "ValidPassword123"}
+  201 on success, 400 for invalid/missing fields, 409 if email already registered
+
+GET /health
+  200 {"status": "ok"}</textarea>
+    </label>
+    <div class="row">
+      <button id="generateBtn" class="primary">Generate Tests</button>
+      <span id="sourceNotice" class="notice"></span>
+    </div>
+
+    <div id="casesWrap" hidden>
+      <h3>Test cases <span id="casesCount" class="muted"></span></h3>
+      <ul id="casesList" class="cases"></ul>
+      <details>
+        <summary>Edit as JSON</summary>
+        <textarea id="casesJson" rows="12" spellcheck="false"></textarea>
+        <button id="applyJsonBtn">Apply JSON edits</button>
+      </details>
+      <div class="row">
+        <button id="runBtn" class="primary">▶ Run Selected Tests</button>
+        <input id="suiteName" placeholder="Suite name (to save)">
+        <button id="saveSuiteBtn">Save suite</button>
+      </div>
+      <div class="row">
+        <label class="inline">Load suite
+          <select id="suiteSelect"><option value="">— choose —</option></select>
+        </label>
+        <button id="loadSuiteBtn">Load</button>
+        <button id="deleteSuiteBtn" class="danger">Delete suite</button>
+      </div>
+    </div>
+    <p id="genError" class="error" hidden></p>
+  </section>
+
+  <!-- Results -->
+  <section class="card" id="resultsCard" hidden>
+    <h2>2 · Results</h2>
+    <div class="statgrid">
+      <div class="stat"><span id="stTotal">0</span><small>Total</small></div>
+      <div class="stat pass"><span id="stPassed">0</span><small>Passed</small></div>
+      <div class="stat fail"><span id="stFailed">0</span><small>Failed</small></div>
+      <div class="stat err"><span id="stErrors">0</span><small>Errors</small></div>
+      <div class="stat"><span id="stLatency">–</span><small>Avg latency</small></div>
+    </div>
+    <div class="bar"><div id="passBar"></div></div>
+    <p class="muted" id="passRateText"></p>
+    <div class="row">
+      <button id="exportJsonBtn">Export report JSON</button>
+      <button id="exportCsvBtn">Export report CSV</button>
+    </div>
+    <div id="resultsList"></div>
+  </section>
+
+  <!-- Manual request -->
+  <section class="card">
+    <h2>3 · Manual request <span class="muted">(mini-Postman)</span></h2>
+    <div class="row">
+      <select id="mMethod">
+        <option>GET</option><option selected>POST</option><option>PUT</option>
+        <option>PATCH</option><option>DELETE</option>
+      </select>
+      <input id="mUrl" value="http://127.0.0.1:5000/demo/login" class="grow">
+      <button id="sendBtn" class="primary">Send</button>
+    </div>
+    <label>Headers (JSON)
+      <textarea id="mHeaders" rows="2" spellcheck="false">{}</textarea>
+    </label>
+    <label>Body (JSON)
+      <textarea id="mBody" rows="4" spellcheck="false">{"email": "user@example.com", "password": "ValidPassword123"}</textarea>
+    </label>
+    <p id="manualMeta" class="notice"></p>
+    <pre id="manualOut" class="output" hidden></pre>
+  </section>
+
+  <!-- History -->
+  <section class="card">
+    <h2>4 · Run history</h2>
+    <button id="refreshHistoryBtn">Refresh</button>
+    <div id="historyList" class="history"><p class="muted">No runs yet.</p></div>
+  </section>
+</main>
+
+<footer class="muted">Demo login: user@example.com / ValidPassword123 · Built-in demo API lives under <code>/demo/*</code></footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
