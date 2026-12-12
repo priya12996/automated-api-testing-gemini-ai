@@ -52,11 +52,18 @@ is git-ignored.
    OpenAPI / Swagger** below it — paste an OpenAPI 3.x / Swagger 2.0 JSON
    document (or its URL, or click **Try sample OpenAPI**) and test cases,
    the spec text and the base URL are filled in straight from the document.
+   Or use **Import Postman Collection**: paste a Postman Collection v2.1
+   JSON export (or click **Try sample Postman**) — folders, headers, bodies
+   and saved example responses become test cases, and bearer/basic auth is
+   imported as a `{{token}}` / `{{basic_auth}}` placeholder, never a real
+   secret.
 3. Review the generated cases, untick any you don't want, or edit them as
    JSON under “Edit as JSON”.
 4. **▶ Run Selected Tests** — results show total/passed/failed/errors,
    pass-rate bar, average latency, and per-test expected vs actual status
-   with expandable responses. Export the report as JSON or CSV, or click
+   with expandable responses. Any failed/errored row has an **Explain**
+   button: Gemini (when configured) or a built-in heuristic explains the
+   likely cause and what to check, in plain language. Export the report as JSON or CSV, or click
    **Export as pytest** to download the selected cases as a runnable
    `test_api_generated.py` (stdlib only — `pip install pytest`, then
    `python -m pytest test_api_generated.py -q`; override the target with
@@ -77,6 +84,12 @@ Demo credentials: `user@example.com` / `ValidPassword123`
 - Test generation from a spec — Gemini AI or built-in fallback
 - OpenAPI 3.x / Swagger 2.0 import (paste JSON or fetch from URL): happy-path,
   missing-required-field and documented-404 cases built from the document
+- Postman Collection v2.1 import (nested folders, raw/urlencoded/form-data
+  bodies, example response codes, auth as placeholders)
+- AI failure explanation per failed test (Gemini, with built-in heuristic
+  fallback covering auth, 404, validation, 5xx, timeouts, latency…)
+- Variable chaining: extract values (e.g. a login token) from one response
+  and reuse them as `{{token}}` in later cases — see below
 - Export selected cases as a runnable pytest file (stdlib `urllib`, no
   `requests` dependency)
 - Pass-rate trend chart over the last 10 runs in the history section
@@ -99,8 +112,10 @@ Demo credentials: `user@example.com` / `ValidPassword123`
 | GET | `/api/health` | `{status, gemini_configured, version}` |
 | POST | `/api/generate-tests` | `{api_specification, count?}` → `{source, test_cases, notice?}` |
 | POST | `/api/import-openapi` | `{openapi}` / `{text}` / `{url}` → `{title, version, base_url_suggestion, spec_text, test_cases, endpoint_count}` |
+| POST | `/api/import-postman` | `{collection}` / `{text}` → `{title, base_url_suggestion, spec_text, test_cases, request_count}` |
+| POST | `/api/explain-failure` | `{test_case, result}` → `{source, explanation}` (Gemini or built-in heuristic; shares the generation rate limit) |
 | POST | `/api/export-pytest` | `{base_url, test_cases, headers?}` → downloadable `test_api_generated.py` |
-| POST | `/api/run-tests` | `{base_url, test_cases, headers?, timeout_seconds?}` → run report (saved to history) |
+| POST | `/api/run-tests` | `{base_url, test_cases, headers?, variables?, timeout_seconds?}` → run report (saved to history) |
 | POST | `/api/request` | `{method, url, headers?, body?}` → single manual request |
 | GET | `/api/history?limit=50` | Past runs, newest first |
 | GET / DELETE | `/api/history/<id>` | One run / delete it |
@@ -124,6 +139,31 @@ Test case format:
   "expected_result": {"status_code": 200, "json_contains": {"token": "demo-token-12345"}, "max_response_ms": 5000}
 }
 ```
+
+## Variable chaining (login → authorized request)
+
+A test case can `extract` values from its JSON response, and later cases
+can reuse them as `{{name}}` placeholders in the endpoint, header values
+and body. You can also seed variables for a run (dashboard **Variables**
+box, or `"variables": {...}` in the `/api/run-tests` request). Unknown
+placeholders are left as-is and noted in the result. Extracted values are
+never saved to history — only their names.
+
+```json
+[
+  {"test_name": "Login", "method": "POST", "endpoint": "/login",
+   "test_data": {"email": "user@example.com", "password": "ValidPassword123"},
+   "extract": {"token": "token"},
+   "expected_result": {"status_code": 200}},
+  {"test_name": "List users with token", "method": "GET", "endpoint": "/users",
+   "headers": {"Authorization": "Bearer {{token}}"},
+   "expected_result": {"status_code": 200}}
+]
+```
+
+Extraction paths are dotted (`"data.user.id"`, list indexes like
+`"items.0.id"` work too). Edit cases as JSON in the dashboard to add
+`extract` / placeholders.
 
 ## CLI usage
 
@@ -168,6 +208,7 @@ static/app.js           Dashboard logic
 api_specification.txt   Demo API spec used by the CLI / generator
 tests/test_app.py       Pytest suite
 tests/test_features.py  OpenAPI import / pytest export / rate-limit tests
+tests/test_v3.py        Postman import / explain-failure / variable chaining tests
 .github/workflows/ci.yml  GitHub Actions CI (pytest on push/PR to main)
 requirements.txt        Flask (+ gunicorn for deployment)
 .env.example            Optional config template
@@ -224,5 +265,6 @@ Set `GEMINI_API_KEY` in your host's environment settings, never in code.
 - Demo users/registrations are in-memory and reset on restart.
 - The built-in generator is heuristic: it understands `METHOD /path` lines
   and JSON field examples; unusual specs may need JSON edits after generation.
-- No auth flows beyond passing custom headers (e.g. `Authorization`) per run
-  or per test case.
+- Auth flows work via variable chaining (below) and custom headers; there
+  is no OAuth browser login flow. Exported pytest files do not yet perform
+  extraction/chaining — placeholders stay literal there.

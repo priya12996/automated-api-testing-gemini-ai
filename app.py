@@ -118,6 +118,22 @@ def generate_tests():
     return jsonify(result)
 
 
+@app.post("/api/explain-failure")
+def explain_failure():
+    # Shares the generate limiter: explanations can spend Gemini quota too.
+    if _generate_rate_limited():
+        return error("Too many generation requests from your IP this hour; "
+                     "please try again later", 429)
+    data = json_body()
+    if data is None or not isinstance(data.get("test_case"), dict) \
+            or not isinstance(data.get("result"), dict):
+        return error("Send {test_case: {...}, result: {...}}")
+    try:
+        return jsonify(core.explain_failure(data["test_case"], data["result"]))
+    except ValueError as exc:
+        return error(str(exc))
+
+
 # --- OpenAPI / Swagger import + pytest export -------------------------------
 
 @app.post("/api/import-openapi")
@@ -140,6 +156,29 @@ def import_openapi():
         else:
             return error("Send one of: {openapi: <object>}, {text: <JSON string>} "
                          "or {url: <https://.../openapi.json>}")
+    except ValueError as exc:
+        return error(str(exc))
+    return jsonify(result)
+
+
+@app.post("/api/import-postman")
+def import_postman():
+    data = json_body()
+    if data is None:
+        return error("JSON body is required: send {collection} or {text}")
+    try:
+        if isinstance(data.get("collection"), dict):
+            result = core.parse_postman(data["collection"])
+        elif isinstance(data.get("text"), str) and data["text"].strip():
+            try:
+                doc = json.loads(data["text"])
+            except ValueError:
+                return error("text is not valid JSON (export the collection "
+                             "as Collection v2.1 JSON)")
+            result = core.parse_postman(doc)
+        else:
+            return error("Send one of: {collection: <object>} or "
+                         "{text: <JSON string>}")
     except ValueError as exc:
         return error(str(exc))
     return jsonify(result)
@@ -188,6 +227,9 @@ def run_tests():
     headers = data.get("headers") or {}
     if not isinstance(headers, dict):
         return error("headers must be a JSON object")
+    variables = data.get("variables") or {}
+    if not isinstance(variables, dict):
+        return error("variables must be a JSON object")
     try:
         timeout = float(data.get("timeout_seconds") or 10)
     except (TypeError, ValueError):
@@ -198,7 +240,7 @@ def run_tests():
         normalised = [core.normalise_case(c) for c in cases]
     except ValueError as exc:
         return error(str(exc))
-    report = core.run_tests(base_url, normalised, headers, timeout)
+    report = core.run_tests(base_url, normalised, headers, timeout, variables)
     report["base_url"] = base_url
     report["run_id"] = db.save_run(base_url, report)
     return jsonify(report)

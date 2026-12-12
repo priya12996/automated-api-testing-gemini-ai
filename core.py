@@ -242,12 +242,45 @@ GEMINI_MODELS = ["gemini-flash-latest", "gemini-3.8-flash",
                  "gemini-3.5-flash"]
 
 
-def gemini_generate(spec: str, count: int | None = None) -> list[dict[str, Any]]:
-    """Ask Gemini for test cases. Raises RuntimeError on any failure so the
-    caller can fall back to the built-in generator instead of hard-failing."""
+def _gemini_call(prompt: str, json_mode: bool = False) -> str:
+    """One Gemini generateContent call with model fallback. Returns text.
+
+    Raises RuntimeError on any failure so callers can fall back gracefully.
+    """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not set")
+    models = [os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else GEMINI_MODELS
+    generation_config: dict[str, Any] = {"temperature": 0.2}
+    if json_mode:
+        generation_config["responseMimeType"] = "application/json"
+    last_error: Exception | None = None
+    for model in models:
+        url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
+               f"{urllib.parse.quote(model)}:generateContent")
+        body = json.dumps({
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": generation_config,
+        }).encode()
+        req = urllib.request.Request(url, data=body, method="POST", headers={
+            "Content-Type": "application/json", "x-goog-api-key": api_key})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            last_error = RuntimeError(f"{model}: HTTP {exc.code} {detail}")
+            continue
+        except Exception as exc:  # quota, bad JSON... try next model
+            last_error = RuntimeError(f"{model}: {exc}")
+            continue
+    raise RuntimeError(f"Gemini request failed: {last_error}")
+
+
+def gemini_generate(spec: str, count: int | None = None) -> list[dict[str, Any]]:
+    """Ask Gemini for test cases. Raises RuntimeError on any failure so the
+    caller can fall back to the built-in generator instead of hard-failing."""
     n = count or 10
     prompt = (
         "You are an API testing expert. Given this API specification, generate "
@@ -258,36 +291,13 @@ def gemini_generate(spec: str, count: int | None = None) -> list[dict[str, Any]]
         "Endpoints must be paths relative to the API base URL.\n\n"
         f"API specification:\n{spec}"
     )
-    models = [os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else GEMINI_MODELS
-    last_error: Exception | None = None
-    for model in models:
-        url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-               f"{urllib.parse.quote(model)}:generateContent")
-        body = json.dumps({
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.2,
-                                 "responseMimeType": "application/json"},
-        }).encode()
-        req = urllib.request.Request(url, data=body, method="POST", headers={
-            "Content-Type": "application/json", "x-goog-api-key": api_key})
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
-            text = data["candidates"][0]["content"]["parts"][0]["text"]
-            text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-            parsed = json.loads(text)
-            cases = parsed["test_cases"] if isinstance(parsed, dict) else parsed
-            if not isinstance(cases, list) or not cases:
-                raise ValueError("Gemini returned no test cases")
-            return [normalise_case(c) for c in cases[:100]]
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:300]
-            last_error = RuntimeError(f"{model}: HTTP {exc.code} {detail}")
-            continue
-        except Exception as exc:  # quota, bad JSON... try next model
-            last_error = RuntimeError(f"{model}: {exc}")
-            continue
-    raise RuntimeError(f"Gemini generation failed: {last_error}")
+    text = _gemini_call(prompt, json_mode=True)
+    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+    parsed = json.loads(text)
+    cases = parsed["test_cases"] if isinstance(parsed, dict) else parsed
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("Gemini returned no test cases")
+    return [normalise_case(c) for c in cases[:100]]
 
 
 def generate_tests(spec: str, count: int | None = None) -> dict[str, Any]:
@@ -299,6 +309,126 @@ def generate_tests(spec: str, count: int | None = None) -> dict[str, Any]:
             return {"source": "built-in", "test_cases": fallback_generate(spec, count),
                     "notice": f"Gemini unavailable ({exc}); used the built-in generator."}
     return {"source": "built-in", "test_cases": fallback_generate(spec, count)}
+
+
+def _heuristic_explanation(test_case: dict, result: dict) -> str:
+    """Plain-language likely cause + fix, based on expected vs actual."""
+    expected = (test_case.get("expected_result") or {}).get("status_code")
+    if expected is None:
+        expected = result.get("expected_status")
+    actual = result.get("actual_status")
+    error = str(result.get("error") or "")
+    latency = result.get("latency_ms")
+    max_ms = (test_case.get("expected_result") or {}).get("max_response_ms")
+    preview = str(result.get("response_preview") or "").strip()
+
+    if error or actual is None:
+        low = error.lower()
+        if "timed out" in low or "timeout" in low:
+            return ("The request timed out, so the API was too slow or never "
+                    "responded. Check the server is running and not overloaded, "
+                    "verify the base URL is reachable, and try the request "
+                    "manually to see how long it takes.")
+        if "refused" in low or "name or service" in low or "getaddrinfo" in low \
+                or "nodename" in low:
+            return ("The API could not be reached at all (connection/DNS "
+                    "error). Check the base URL is correct, the server is "
+                    "running, and the host/port are reachable from here.")
+        return (f"The request errored before a response arrived"
+                f"{': ' + error if error else ''}. Check the base URL, that "
+                "the server is up, and try the same request in the manual "
+                "request section to reproduce it.")
+    if actual in (401, 403):
+        return (f"Expected {expected} but got {actual}: the API rejected the "
+                "request as unauthenticated or forbidden. Check the "
+                "credentials/token — log in first and pass the token (e.g. "
+                "an Authorization: Bearer {{token}} header, using variable "
+                "chaining), and confirm the user has permission for this "
+                "endpoint.")
+    if actual == 404:
+        return (f"Expected {expected} but got 404: the endpoint path was not "
+                "found. Check the base URL (including any /api or version "
+                "prefix) and the endpoint spelling, and confirm the route "
+                "exists for this HTTP method.")
+    if actual in (400, 422):
+        return (f"Expected {expected} but got {actual}: the API rejected the "
+                "request data as invalid. Compare the test data with the "
+                "API's required fields, types and formats — the response "
+                "body usually names the offending field.")
+    if actual == 409:
+        return (f"Expected {expected} but got 409: the request conflicts with "
+                "existing data, usually a duplicate (e.g. email already "
+                "registered). Use unique test data, or expect 409 if the "
+                "duplicate is intentional.")
+    if actual == 429:
+        return ("Expected "
+                f"{expected} but got 429: the API is rate-limiting requests. "
+                "Wait and retry, slow the run down, or check the API's quota "
+                "and any API key limits.")
+    if 500 <= actual < 600:
+        return (f"Expected {expected} but got {actual}: the server itself "
+                "errored while handling a request it should accept. Check "
+                "the server logs for the exception, and reproduce with the "
+                "same body manually; the test data may trigger an unhandled "
+                "case in the API code.")
+    if 300 <= actual < 400:
+        return (f"Expected {expected} but got {actual}: the API redirected "
+                "instead of answering directly. Check for a trailing-slash "
+                "or http/https mismatch in the URL, or an auth redirect to "
+                "a login page.")
+    if actual == expected:
+        if max_ms is not None and latency is not None and latency > float(max_ms):
+            return (f"The status was correct ({actual}) but the response took "
+                    f"{latency} ms, over the {max_ms} ms budget. Profile the "
+                    "endpoint (slow query, cold start, downstream call) or "
+                    "raise max_response_ms if this latency is acceptable.")
+        return (f"The status matched ({actual}), so the failure is in the "
+                "response content check (json_contains). Compare the actual "
+                "response body with the expected fields/values — a field "
+                "may be renamed, nested differently, or have another value."
+                + (f" Response started: {preview[:200]}" if preview else ""))
+    return (f"Expected status {expected} but got {actual}. The API behaved "
+            "differently from the specification for this input — check the "
+            "request data and endpoint against the spec, read the response "
+            "body for clues, and update either the API or the expected "
+            "status, whichever is wrong.")
+
+
+def explain_failure(test_case: Any, result: Any) -> dict[str, Any]:
+    """Explain a failed/errored test: Gemini if configured, else heuristic."""
+    if not isinstance(test_case, dict) or not isinstance(result, dict):
+        raise ValueError("test_case and result must be JSON objects")
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        # Never send credentials to the model: redact auth-ish headers.
+        safe_case = json.loads(json.dumps(test_case, default=str))
+        if isinstance(safe_case.get("headers"), dict):
+            safe_case["headers"] = {
+                k: ("<redacted>" if k.lower() in
+                    ("authorization", "x-api-key", "cookie") else v)
+                for k, v in safe_case["headers"].items()}
+        safe_result = {k: result.get(k) for k in
+                       ("test_name", "method", "url", "expected_status",
+                        "actual_status", "result", "latency_ms", "error")}
+        safe_result["response_preview"] = \
+            str(result.get("response_preview") or "")[:1000]
+        prompt = (
+            "You are an API testing expert. A test just failed. In plain "
+            "language, in at most 120 words, explain the most likely cause "
+            "and what to check or fix. No preamble, no markdown headings.\n\n"
+            f"Test case:\n{json.dumps(safe_case, indent=2)[:3000]}\n\n"
+            f"Result:\n{json.dumps(safe_result, indent=2)}"
+        )
+        try:
+            text = _gemini_call(prompt).strip()
+            if text:
+                words = text.split()
+                if len(words) > 160:  # keep it short even if the model rambles
+                    text = " ".join(words[:160]).rstrip(",;:") + "…"
+                return {"source": "gemini", "explanation": text}
+        except Exception:
+            pass  # fall through to the heuristic
+    return {"source": "built-in",
+            "explanation": _heuristic_explanation(test_case, result)}
 
 
 def normalise_case(case: Any) -> dict[str, Any]:
@@ -320,6 +450,13 @@ def normalise_case(case: Any) -> dict[str, Any]:
         out["expected_result"]["max_response_ms"] = expected["max_response_ms"]
     if isinstance(case.get("headers"), dict):
         out["headers"] = case["headers"]
+    if isinstance(case.get("extract"), dict):
+        # Variable chaining: {"token": "token", "user_id": "data.id"} —
+        # pull values out of this case's JSON response for later cases.
+        extract = {str(k): str(v) for k, v in case["extract"].items()
+                   if str(k).strip() and str(v).strip()}
+        if extract:
+            out["extract"] = extract
     return out
 
 
@@ -396,29 +533,112 @@ def http_request(method: str, url: str, headers: dict | None = None,
             "body": raw.decode("utf-8", "replace")}
 
 
+_PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][\w.\-]*)\s*\}\}")
+
+
+def substitute_variables(value: Any, variables: dict | None) -> Any:
+    """Replace {{name}} placeholders in strings (recursing into dicts/lists).
+
+    Known variables only: unknown placeholders are left as-is. A string that
+    is exactly one placeholder keeps the variable's raw type (so a numeric
+    id stays numeric in a JSON body).
+    """
+    variables = variables or {}
+    if isinstance(value, str):
+        exact = _PLACEHOLDER_RE.fullmatch(value.strip())
+        if exact and exact.group(1) in variables:
+            return variables[exact.group(1)]
+        return _PLACEHOLDER_RE.sub(
+            lambda m: str(variables[m.group(1)])
+            if m.group(1) in variables else m.group(0), value)
+    if isinstance(value, dict):
+        return {k: substitute_variables(v, variables) for k, v in value.items()}
+    if isinstance(value, list):
+        return [substitute_variables(v, variables) for v in value]
+    return value
+
+
+def _unresolved_placeholders(value: Any, variables: dict) -> list[str]:
+    found: list[str] = []
+    if isinstance(value, str):
+        for name in _PLACEHOLDER_RE.findall(value):
+            if name not in variables and name != "base_url" and name not in found:
+                found.append(name)
+    elif isinstance(value, dict):
+        for v in value.values():
+            found += [n for n in _unresolved_placeholders(v, variables)
+                      if n not in found]
+    elif isinstance(value, list):
+        for v in value:
+            found += [n for n in _unresolved_placeholders(v, variables)
+                      if n not in found]
+    return found
+
+
+def extract_variables(extract: dict | None, body_text: str) -> dict[str, Any]:
+    """Pull {"var_name": "dotted.path"} values out of a JSON response body."""
+    if not extract:
+        return {}
+    try:
+        data = json.loads(body_text)
+    except (ValueError, TypeError):
+        return {}
+    found: dict[str, Any] = {}
+    for var_name, path in extract.items():
+        node: Any = data
+        for part in str(path).split("."):
+            if isinstance(node, dict) and part in node:
+                node = node[part]
+            elif isinstance(node, list) and part.isdigit() \
+                    and int(part) < len(node):
+                node = node[int(part)]
+            else:
+                node = None
+                break
+        else:
+            found[var_name] = node
+    return found
+
+
 def execute_case(base_url: str, case: dict[str, Any],
                  default_headers: dict | None = None,
-                 timeout: float = 10) -> dict[str, Any]:
+                 timeout: float = 10,
+                 variables: dict | None = None) -> dict[str, Any]:
     case = normalise_case(case)
-    url = resolve_url(base_url, case["endpoint"])
+    variables = variables or {}
+    endpoint = substitute_variables(case["endpoint"], variables)
+    url = resolve_url(base_url, endpoint)
     expected = case["expected_result"]
     result: dict[str, Any] = {
         "test_name": case["test_name"], "method": case["method"], "url": url,
         "expected_status": expected["status_code"], "actual_status": None,
         "result": "error", "latency_ms": None, "response_preview": "",
     }
+    unresolved = _unresolved_placeholders(
+        [case["endpoint"], case.get("headers") or {}, case["test_data"]],
+        variables)
+    if unresolved:
+        result["unresolved_variables"] = unresolved
     if case["method"] not in ALLOWED_METHODS:
         result["error"] = f"Unsupported method: {case['method']}"
         return result
-    headers = {**(default_headers or {}), **case.get("headers", {})}
+    headers = substitute_variables(
+        {**(default_headers or {}), **case.get("headers", {})}, variables)
+    test_data = substitute_variables(case["test_data"], variables)
     try:
-        resp = http_request(case["method"], url, headers, case["test_data"], timeout)
+        resp = http_request(case["method"], url, headers, test_data, timeout)
     except Exception as exc:
         result["error"] = str(exc)
         return result
     result["actual_status"] = resp["status"]
     result["latency_ms"] = resp["latency_ms"]
     result["response_preview"] = resp["body"][:2000]
+    extracted = extract_variables(case.get("extract"), resp["body"])
+    if extracted:
+        # Names only in the saved report (values may be tokens); the values
+        # ride along under an internal key that run_tests strips out.
+        result["extracted"] = sorted(extracted)
+        result["_extracted_values"] = extracted
     ok = resp["status"] == expected["status_code"]
     if ok and expected.get("json_contains") is not None:
         try:
@@ -432,8 +652,15 @@ def execute_case(base_url: str, case: dict[str, Any],
 
 
 def run_tests(base_url: str, test_cases: list[dict[str, Any]],
-              headers: dict | None = None, timeout: float = 10) -> dict[str, Any]:
-    results = [execute_case(base_url, c, headers, timeout) for c in test_cases]
+              headers: dict | None = None, timeout: float = 10,
+              variables: dict | None = None) -> dict[str, Any]:
+    """Run cases in order, chaining extracted variables into later cases."""
+    run_variables: dict[str, Any] = dict(variables or {})
+    results = []
+    for case in test_cases:
+        result = execute_case(base_url, case, headers, timeout, run_variables)
+        run_variables.update(result.pop("_extracted_values", {}))
+        results.append(result)
     passed = sum(r["result"] == "passed" for r in results)
     failed = sum(r["result"] == "failed" for r in results)
     errors = sum(r["result"] == "error" for r in results)
@@ -443,6 +670,7 @@ def run_tests(base_url: str, test_cases: list[dict[str, Any]],
         "total": total, "passed": passed, "failed": failed, "errors": errors,
         "pass_rate": round(passed / total * 100, 1) if total else 0.0,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else None,
+        "variables": sorted(run_variables),  # names only, never values
         "results": results,
     }
 
@@ -777,6 +1005,191 @@ def fetch_openapi_url(url: str) -> dict[str, Any]:
         raise ValueError("URL did not return valid JSON (YAML specs are not "
                          "supported; paste the JSON instead)") from exc
     return parse_openapi(doc)
+
+
+# ---------------------------------------------------------------------------
+# Postman Collection import (v2.1)
+# ---------------------------------------------------------------------------
+
+def _postman_kv_list(entries: Any) -> dict[str, Any]:
+    """Postman [{key, value, disabled}] list (or plain dict) -> dict."""
+    out: dict[str, Any] = {}
+    if isinstance(entries, dict):
+        return {str(k): v for k, v in entries.items()}
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("key") \
+                    and not entry.get("disabled"):
+                out[str(entry["key"])] = entry.get("value", "")
+    return out
+
+
+def _postman_auth_headers(auth: Any) -> dict[str, str]:
+    """Bearer/basic auth -> Authorization header with a placeholder value,
+    so imported cases never carry a real secret into the dashboard."""
+    if not isinstance(auth, dict):
+        return {}
+    auth_type = str(auth.get("type") or "").lower()
+    if auth_type == "bearer":
+        token = str(_postman_kv_list(auth.get("bearer")).get("token") or "")
+        if _PLACEHOLDER_RE.fullmatch(token.strip()):
+            return {"Authorization": f"Bearer {token.strip()}"}
+        return {"Authorization": "Bearer {{token}}"}
+    if auth_type == "basic":
+        return {"Authorization": "Basic {{basic_auth}}"}
+    if auth_type == "apikey":
+        cfg = _postman_kv_list(auth.get("apikey"))
+        key_name = str(cfg.get("key") or "X-Api-Key")
+        if str(cfg.get("in") or "header").lower() == "header":
+            return {key_name: "{{api_key}}"}
+    return {}
+
+
+def _postman_url(url: Any, collection_vars: dict) -> tuple[str, str]:
+    """Return (endpoint, origin). Endpoint is path+query when possible."""
+    raw = ""
+    if isinstance(url, str):
+        raw = url.strip()
+    elif isinstance(url, dict):
+        host = url.get("host")
+        path = url.get("path")
+        if host or path:
+            protocol = str(url.get("protocol") or "https")
+            host_str = ".".join(str(h) for h in host) if isinstance(host, list) \
+                else str(host or "")
+            path_str = "/".join(str(p) for p in path) if isinstance(path, list) \
+                else str(path or "")
+            # Substitute :pathParams from url.variable values when present.
+            for var in url.get("variable") or []:
+                if isinstance(var, dict) and var.get("key") \
+                        and var.get("value") not in (None, ""):
+                    path_str = path_str.replace(":" + str(var["key"]),
+                                                str(var["value"]))
+            query = _postman_kv_list(url.get("query"))
+            endpoint = "/" + path_str.lstrip("/") if path_str else "/"
+            if query:
+                endpoint += "?" + urllib.parse.urlencode(query)
+            origin = f"{protocol}://{host_str}" if host_str \
+                and "{{" not in host_str else ""
+            return endpoint, origin
+        raw = str(url.get("raw") or "").strip()
+    if not raw:
+        return "/", ""
+    # {{baseUrl}}/login style: resolve a known collection variable, else
+    # just drop the variable segment and keep the path.
+    match = re.match(r"^\{\{\s*([\w.\-]+)\s*\}\}(/.*)?$", raw)
+    if match:
+        endpoint = match.group(2) or "/"
+        base = str(collection_vars.get(match.group(1)) or "")
+        origin = ""
+        if base.startswith(("http://", "https://")):
+            parts = urllib.parse.urlparse(base)
+            origin = f"{parts.scheme}://{parts.netloc}"
+            if parts.path.strip("/"):
+                endpoint = parts.path.rstrip("/") + endpoint
+        return endpoint, origin
+    if raw.startswith(("http://", "https://")):
+        parts = urllib.parse.urlparse(raw)
+        endpoint = parts.path or "/"
+        if parts.query:
+            endpoint += "?" + parts.query
+        return endpoint, f"{parts.scheme}://{parts.netloc}"
+    return (raw if raw.startswith("/") else "/" + raw), ""
+
+
+def _postman_body(body: Any) -> Any:
+    if not isinstance(body, dict):
+        return None
+    mode = str(body.get("mode") or "").lower()
+    if mode == "raw":
+        raw = body.get("raw")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw
+    if mode in ("urlencoded", "formdata"):
+        fields = {k: v for k, v in _postman_kv_list(body.get(mode)).items()
+                  if v != ""}
+        return fields or None
+    if mode == "graphql" and isinstance(body.get("graphql"), dict):
+        return {"query": body["graphql"].get("query", "")}
+    return None
+
+
+def parse_postman(collection: Any) -> dict[str, Any]:
+    """Turn a Postman Collection v2.1 document into runnable test cases."""
+    if not isinstance(collection, dict):
+        raise ValueError("Postman collection must be a JSON object")
+    items = collection.get("item")
+    if not isinstance(items, list) or not items:
+        raise ValueError("Not a Postman collection: missing 'item' list "
+                         "(export the collection as Collection v2.1 JSON)")
+    info = collection.get("info") if isinstance(collection.get("info"), dict) else {}
+    title = str(info.get("name") or "Imported Postman Collection")
+    collection_vars = _postman_kv_list(collection.get("variable"))
+
+    cases: list[dict[str, Any]] = []
+    origins: set[str] = set()
+    spec_lines = [title, ""]
+
+    def walk(nodes: list, inherited_auth: Any) -> None:
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            auth = node.get("auth") or inherited_auth
+            if isinstance(node.get("item"), list):  # folder
+                walk(node["item"], auth)
+                continue
+            request = node.get("request")
+            if request is None:
+                continue
+            if isinstance(request, str):  # shorthand: GET <url>
+                request = {"method": "GET", "url": request}
+            if not isinstance(request, dict):
+                continue
+            method = str(request.get("method") or "GET").upper()
+            if method not in ALLOWED_METHODS:
+                continue
+            name = str(node.get("name") or f"{method} request").strip()
+            endpoint, origin = _postman_url(request.get("url"), collection_vars)
+            if origin:
+                origins.add(origin)
+            headers = {str(k): str(v) for k, v in
+                       _postman_kv_list(request.get("header")).items()}
+            for k, v in _postman_auth_headers(request.get("auth") or auth).items():
+                headers.setdefault(k, v)
+            body = _postman_body(request.get("body")) \
+                if method in ("POST", "PUT", "PATCH") else None
+            expected = 200
+            for example in node.get("response") or []:
+                if isinstance(example, dict) \
+                        and isinstance(example.get("code"), int):
+                    expected = example["code"]
+                    break
+            case = _case(name, method, endpoint, body, expected)
+            if headers:
+                case["headers"] = headers
+            cases.append(case)
+            spec_lines.append(f"{method} {endpoint} — {name}")
+            if isinstance(body, dict) and body:
+                spec_lines.append(f"  Body: {json.dumps(body)}")
+            spec_lines.append(f"  Expected: {expected}")
+
+    walk(items, collection.get("auth"))
+    if not cases:
+        raise ValueError("No requests found in Postman collection")
+    base_url = origins.pop() if len(origins) == 1 else ""
+    if base_url:
+        spec_lines.insert(1, f"Base URL: {base_url}")
+    return {
+        "title": title,
+        "base_url_suggestion": base_url,
+        "spec_text": "\n".join(spec_lines).strip() + "\n",
+        "test_cases": cases[:100],
+        "request_count": len(cases),
+    }
 
 
 # ---------------------------------------------------------------------------

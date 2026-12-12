@@ -70,3 +70,6 @@ transition:height .4s}
 .trend-bar.bad{background:var(--fail)}
 .trend-pct{font-size:.75rem;color:var(--muted);margin-bottom:.25rem}
 .trend-id{font-size:.72rem;color:var(--muted);margin-top:.3rem}
+.explainBtn{padding:.2rem .7rem;font-size:.85rem;margin-left:.4rem}
+.explanation{border-left:3px solid var(--accent);background:#0b1220;
+border-radius:0 8px 8px 0;padding:.6rem .8rem;margin:.55rem 0;font-size:.92rem}

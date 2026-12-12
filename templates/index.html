@@ -65,6 +65,22 @@ GET /health
       <p id="importNotice" class="notice"></p>
     </div>
 
+    <div class="importbox">
+      <h3>Import Postman Collection</h3>
+      <p class="muted">Paste a Postman Collection v2.1 JSON export — folders,
+        headers, bodies and auth become test cases. Auth tokens are imported
+        as <code>{{token}}</code> placeholders, never as real secrets.</p>
+      <label>Postman collection JSON
+        <textarea id="postmanText" rows="6" spellcheck="false"
+          placeholder='{"info": {"name": "My API"}, "item": [...]}'></textarea>
+      </label>
+      <div class="row">
+        <button id="importPostmanBtn" class="primary">Import Postman</button>
+        <button id="samplePostmanBtn">Try sample Postman</button>
+      </div>
+      <p id="postmanNotice" class="notice"></p>
+    </div>
+
     <div id="casesWrap" hidden>
       <h3>Test cases <span id="casesCount" class="muted"></span></h3>
       <ul id="casesList" class="cases"></ul>
@@ -73,6 +89,12 @@ GET /health
         <textarea id="casesJson" rows="12" spellcheck="false"></textarea>
         <button id="applyJsonBtn">Apply JSON edits</button>
       </details>
+      <label>Variables (JSON, optional — for <code>{{token}}</code> placeholders
+        and chaining; a case can also <code>"extract": {"token": "token"}</code>
+        from its response for later cases)
+        <textarea id="runVariables" rows="2" spellcheck="false"
+          placeholder='{"token": "paste-a-token-or-leave-empty"}'></textarea>
+      </label>
       <div class="row">
         <button id="runBtn" class="primary">▶ Run Selected Tests</button>
         <button class="exportPytestBtn">Export as pytest</button>

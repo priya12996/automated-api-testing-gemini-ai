@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 let testCases = [];       // current generated/loaded cases
 let lastReport = null;    // last run report (for export)
+let lastRunCases = [];    // cases behind lastReport (for Explain)
 
 async function api(path, options = {}) {
   const res = await fetch(path, {
@@ -102,6 +103,16 @@ $("sampleOpenapiBtn").onclick = () => {
   $("importNotice").textContent = "Sample loaded — now click Import OpenAPI.";
 };
 
+/* Shared by OpenAPI + Postman import: fill base URL, spec and cases. */
+function applyImport(data, sourceLabel) {
+  if (data.base_url_suggestion && /^https?:\/\//.test(data.base_url_suggestion))
+    $("baseUrl").value = data.base_url_suggestion;
+  if (data.spec_text) $("spec").value = data.spec_text;
+  testCases = data.test_cases;
+  renderCases();
+  $("sourceNotice").textContent = `Source: ${sourceLabel}`;
+}
+
 $("importOpenapiBtn").onclick = async () => {
   showError(""); $("importOpenapiBtn").disabled = true;
   $("importNotice").textContent = "Importing…";
@@ -112,17 +123,59 @@ $("importOpenapiBtn").onclick = async () => {
       throw new Error("Paste OpenAPI JSON or enter its URL first (or try the sample).");
     const data = await api("/api/import-openapi", {
       method: "POST", body: JSON.stringify(payload) });
-    if (data.base_url_suggestion && /^https?:\/\//.test(data.base_url_suggestion))
-      $("baseUrl").value = data.base_url_suggestion;
-    if (data.spec_text) $("spec").value = data.spec_text;
-    testCases = data.test_cases;
-    renderCases();
+    applyImport(data, "OpenAPI import");
     $("importNotice").textContent =
       `Imported “${data.title}” — ${data.endpoint_count} endpoints, ` +
       `${data.test_cases.length} test cases ready below.`;
-    $("sourceNotice").textContent = "Source: OpenAPI import";
   } catch (e) { showError(e.message); $("importNotice").textContent = ""; }
   finally { $("importOpenapiBtn").disabled = false; }
+};
+
+/* ---------- Postman Collection import ---------- */
+const SAMPLE_POSTMAN = {
+  info: { name: "Demo API (Postman sample)",
+          schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  variable: [{ key: "baseUrl", value: window.location.origin + "/demo" }],
+  item: [
+    { name: "Auth", item: [
+      { name: "Login",
+        request: { method: "POST",
+          header: [{ key: "Content-Type", value: "application/json" }],
+          body: { mode: "raw", raw: JSON.stringify(
+            { email: "user@example.com", password: "ValidPassword123" }) },
+          url: { raw: "{{baseUrl}}/login" } },
+        response: [{ name: "OK", code: 200 }] },
+    ] },
+    { name: "List users",
+      request: { method: "GET",
+        auth: { type: "bearer",
+                bearer: [{ key: "token", value: "{{token}}" }] },
+        url: { raw: "{{baseUrl}}/users" } },
+      response: [{ name: "OK", code: 200 }] },
+    { name: "Health check",
+      request: { method: "GET", url: { raw: "{{baseUrl}}/health" } } },
+  ],
+};
+
+$("samplePostmanBtn").onclick = () => {
+  $("postmanText").value = JSON.stringify(SAMPLE_POSTMAN, null, 2);
+  $("postmanNotice").textContent = "Sample loaded — now click Import Postman.";
+};
+
+$("importPostmanBtn").onclick = async () => {
+  showError(""); $("importPostmanBtn").disabled = true;
+  $("postmanNotice").textContent = "Importing…";
+  try {
+    if (!$("postmanText").value.trim())
+      throw new Error("Paste a Postman Collection JSON first (or try the sample).");
+    const data = await api("/api/import-postman", {
+      method: "POST", body: JSON.stringify({ text: $("postmanText").value }) });
+    applyImport(data, "Postman import");
+    $("postmanNotice").textContent =
+      `Imported “${data.title}” — ${data.request_count} requests, ` +
+      `${data.test_cases.length} test cases ready below.`;
+  } catch (e) { showError(e.message); $("postmanNotice").textContent = ""; }
+  finally { $("importPostmanBtn").disabled = false; }
 };
 
 /* ---------- export selected cases as a pytest file ---------- */
@@ -159,16 +212,48 @@ function renderReport(report) {
   $("passBar").style.width = `${report.pass_rate}%`;
   $("passRateText").textContent =
     `Pass rate ${report.pass_rate}%` + (report.run_id ? ` · saved as run #${report.run_id}` : "");
-  $("resultsList").innerHTML = report.results.map((r) => `
+  $("resultsList").innerHTML = report.results.map((r, i) => `
     <div class="result">
       <span class="pill ${esc(r.result)}">${esc(r.result.toUpperCase())}</span>
       <span class="method">${esc(r.method)}</span> ${esc(r.test_name)}
+      ${r.result !== "passed"
+        ? `<button class="explainBtn" data-explain="${i}">Explain</button>` : ""}
       <div class="muted">${esc(r.url)} · expected ${esc(r.expected_status)},
         got ${esc(r.actual_status ?? "—")} · ${esc(r.latency_ms ?? "—")} ms</div>
+      ${r.unresolved_variables?.length
+        ? `<div class="error">Unresolved variables: ${
+            r.unresolved_variables.map((v) => `{{${esc(v)}}}`).join(", ")}</div>` : ""}
+      ${r.extracted?.length
+        ? `<div class="muted">Extracted for later cases: ${
+            r.extracted.map((v) => `{{${esc(v)}}}`).join(", ")}</div>` : ""}
       ${r.error ? `<div class="error">${esc(r.error)}</div>` : ""}
+      <div class="explanation" id="explanation-${i}" hidden></div>
       ${r.response_preview ? `<details><summary>Response</summary>
         <pre>${esc(r.response_preview)}</pre></details>` : ""}
     </div>`).join("");
+  document.querySelectorAll("[data-explain]").forEach((btn) => {
+    btn.onclick = async () => {
+      const i = Number(btn.dataset.explain);
+      const box = $(`explanation-${i}`);
+      const result = report.results[i];
+      const testCase = lastRunCases[i] || {
+        test_name: result.test_name, method: result.method,
+        endpoint: result.url,
+        expected_result: { status_code: result.expected_status } };
+      btn.disabled = true; box.hidden = false;
+      box.textContent = "Explaining…";
+      try {
+        const data = await api("/api/explain-failure", {
+          method: "POST",
+          body: JSON.stringify({ test_case: testCase, result }) });
+        box.innerHTML = `<strong>${
+          data.source === "gemini" ? "Gemini" : "Built-in"} explanation:</strong> ` +
+          esc(data.explanation);
+      } catch (e) {
+        box.innerHTML = `<span class="error">Could not explain: ${esc(e.message)}</span>`;
+      } finally { btn.disabled = false; }
+    };
+  });
   $("resultsCard").scrollIntoView({ behavior: "smooth" });
 }
 
@@ -176,12 +261,23 @@ $("runBtn").onclick = async () => {
   const selected = [...document.querySelectorAll(".caseCheck:checked")]
     .map((cb) => testCases[Number(cb.dataset.i)]);
   if (!selected.length) return showError("Select at least one test case to run.");
+  let variables = {};
+  const variablesText = $("runVariables").value.trim();
+  if (variablesText) {
+    try {
+      variables = JSON.parse(variablesText);
+      if (!variables || typeof variables !== "object" || Array.isArray(variables))
+        throw new Error("must be a JSON object");
+    } catch (e) { return showError("Invalid variables JSON: " + e.message); }
+  }
   showError(""); $("runBtn").disabled = true;
   try {
     const report = await api("/api/run-tests", {
       method: "POST",
-      body: JSON.stringify({ base_url: $("baseUrl").value.trim(), test_cases: selected }),
+      body: JSON.stringify({ base_url: $("baseUrl").value.trim(),
+                             test_cases: selected, variables }),
     });
+    lastRunCases = selected;
     renderReport(report);
     refreshHistory(); refreshBadges();
   } catch (e) { showError(e.message); }
@@ -294,6 +390,7 @@ async function refreshHistory() {
       </div>`).join("") : `<p class="muted">No runs yet.</p>`;
     document.querySelectorAll("[data-view]").forEach((b) => b.onclick = async () => {
       const run = await api(`/api/history/${b.dataset.view}`);
+      lastRunCases = [];  // original cases unknown; Explain builds from result
       renderReport({ ...run.report, run_id: run.id });
     });
     document.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
