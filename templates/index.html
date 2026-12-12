@@ -4,30 +4,90 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Automated API Testing</title>
+<meta name="description" content="Describe your API in plain words, generate tests with AI, run them and see pass/fail — free, no sign-up.">
 <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
 <header>
   <div>
     <h1>🧪 Automated API Testing</h1>
-    <p class="sub">Generate tests from a spec, run them, and track results — Gemini AI optional.</p>
+    <p class="sub" data-i18n="tagline">Describe your API in plain words, generate tests, run them, and see pass/fail.</p>
   </div>
-  <div class="badges">
-    <span id="healthBadge" class="badge">checking…</span>
-    <span id="geminiBadge" class="badge">Gemini: …</span>
-    <span id="statsBadge" class="badge" title="All-time stats"></span>
+  <div class="header-right">
+    <div class="lang-toggle" role="group" aria-label="Language / भाषा">
+      <button id="langEnBtn" type="button" aria-pressed="true">EN</button>
+      <button id="langHiBtn" type="button" aria-pressed="false">हिंदी</button>
+    </div>
+    <div class="badges">
+      <span id="healthBadge" class="badge">checking…</span>
+      <span id="geminiBadge" class="badge">Gemini: …</span>
+      <span id="statsBadge" class="badge" title="All-time stats"></span>
+    </div>
   </div>
 </header>
 
 <main>
+  <!-- How it works -->
+  <section class="card how" id="howCard">
+    <div class="how-head">
+      <h2 data-i18n="howTitle">How it works</h2>
+      <button id="howToggleBtn" type="button" aria-expanded="true" data-i18n="howHide">Hide</button>
+    </div>
+    <div id="howBody">
+      <ol class="steps">
+        <li>
+          <span class="step-num" aria-hidden="true">1</span>
+          <div>
+            <strong data-i18n="step1Title">Tell us about your API</strong>
+            <p data-i18n="step1Text">Enter your API's address (Base URL) and describe what it does in simple words — or import an OpenAPI / Postman file if you have one. No file? No problem, plain words work.</p>
+          </div>
+        </li>
+        <li>
+          <span class="step-num" aria-hidden="true">2</span>
+          <div>
+            <strong data-i18n="step2Title">Click “Generate Tests”</strong>
+            <p data-i18n="step2Text">The AI reads your description and creates test cases for you — correct inputs, wrong inputs, and missing fields.</p>
+          </div>
+        </li>
+        <li>
+          <span class="step-num" aria-hidden="true">3</span>
+          <div>
+            <strong data-i18n="step3Title">Click “Run” and see the result</strong>
+            <p data-i18n="step3Text">Every test is sent to your API. Green = passed, red = failed. If something fails, click “Explain” and we tell you why, in simple words.</p>
+          </div>
+        </li>
+      </ol>
+      <div class="row demo-row">
+        <button id="demoBtn" type="button" class="primary big" data-i18n="demoBtn">▶ Try the demo in 10 seconds</button>
+        <span id="demoStatus" class="notice" role="status" aria-live="polite"></span>
+      </div>
+      <p class="muted small" data-i18n="demoNote">New here? The demo uses a ready-made sample API built into this site — nothing to install, nothing to type.</p>
+    </div>
+  </section>
+
   <!-- Generate + run -->
   <section class="card">
-    <h2>1 · Generate &amp; run tests</h2>
-    <label>Base URL
-      <input id="baseUrl" value="/demo">
+    <h2 data-i18n="genTitle">1 · Generate &amp; run tests</h2>
+
+    <div class="examples">
+      <span class="examples-label" data-i18n="examplesLabel">Start from an example:</span>
+      <div class="chips">
+        <button type="button" class="chip" id="exDemoBtn" data-i18n="exDemo">Demo API (built-in)</button>
+        <button type="button" class="chip" id="exPostsBtn" data-i18n="exPosts">Posts API (public, real)</button>
+        <button type="button" class="chip" id="exOpenapiBtn" data-i18n="exOpenapi">OpenAPI sample</button>
+        <button type="button" class="chip" id="exPostmanBtn" data-i18n="exPostman">Postman sample</button>
+      </div>
+    </div>
+
+    <label for="baseUrl"><span data-i18n="baseUrlLabel">Base URL</span>
+      <input id="baseUrl" value="/demo" placeholder="https://api.myapp.com"
+             autocomplete="url" spellcheck="false" aria-describedby="baseUrlHelp baseUrlError">
     </label>
-    <label>API specification
-      <textarea id="spec" rows="9">Demo API (base URL ends with /demo)
+    <p class="help" id="baseUrlHelp" data-i18n="baseUrlHelp">Base URL = your API's main address, e.g. https://api.myapp.com — the tests are sent to this address.</p>
+    <p class="field-error" id="baseUrlError" role="alert" hidden></p>
+
+    <label for="spec"><span data-i18n="specLabel">API specification</span>
+      <textarea id="spec" rows="9" aria-describedby="specHelp specError">Demo API (base URL ends with /demo)
 
 POST /login
   Body: {"email": "user@example.com", "password": "ValidPassword123"}
@@ -44,128 +104,148 @@ POST /register
 GET /health
   200 {"status": "ok"}</textarea>
     </label>
+    <p class="help" id="specHelp" data-i18n="specHelp">Describe each endpoint in plain words: what goes in, and what should come back. Tip: press Ctrl+Enter here to generate.</p>
+    <p class="field-error" id="specError" role="alert" hidden></p>
+
     <div class="row">
-      <button id="generateBtn" class="primary">Generate Tests</button>
-      <span id="sourceNotice" class="notice"></span>
+      <button id="generateBtn" type="button" class="primary" data-i18n="generateBtn">Generate Tests</button>
+      <span id="sourceNotice" class="notice" role="status" aria-live="polite"></span>
     </div>
 
     <div class="importbox">
-      <h3>Import OpenAPI / Swagger</h3>
-      <p class="muted">Paste an OpenAPI 3.x / Swagger 2.0 JSON document, or give its URL —
-        test cases are built straight from the spec, no AI needed.</p>
-      <label>OpenAPI JSON
+      <h3 data-i18n="openapiTitle">Import OpenAPI / Swagger</h3>
+      <p class="muted" data-i18n="openapiText">Already have an OpenAPI file? Paste it here (or give its URL) and test cases are built straight from it — no AI needed.</p>
+      <label for="openapiText"><span data-i18n="openapiJsonLabel">OpenAPI JSON</span>
         <textarea id="openapiText" rows="6" spellcheck="false"
           placeholder='{"openapi": "3.0.0", "info": {...}, "paths": {...}}'></textarea>
       </label>
       <div class="row">
-        <input id="openapiUrl" class="grow" placeholder="…or https://example.com/openapi.json">
-        <button id="importOpenapiBtn" class="primary">Import OpenAPI</button>
-        <button id="sampleOpenapiBtn">Try sample OpenAPI</button>
+        <input id="openapiUrl" class="grow" placeholder="…or https://example.com/openapi.json"
+               aria-label="OpenAPI URL">
+        <button id="importOpenapiBtn" type="button" class="primary" data-i18n="importOpenapiBtn">Import OpenAPI</button>
+        <button id="sampleOpenapiBtn" type="button" data-i18n="sampleOpenapiBtn">Try sample OpenAPI</button>
       </div>
-      <p id="importNotice" class="notice"></p>
+      <p id="importNotice" class="notice" role="status" aria-live="polite"></p>
     </div>
 
     <div class="importbox">
-      <h3>Import Postman Collection</h3>
-      <p class="muted">Paste a Postman Collection v2.1 JSON export — folders,
-        headers, bodies and auth become test cases. Auth tokens are imported
-        as <code>{{token}}</code> placeholders, never as real secrets.</p>
-      <label>Postman collection JSON
+      <h3 data-i18n="postmanTitle">Import Postman Collection</h3>
+      <p class="muted" data-i18n="postmanText">Use Postman? Paste your exported Collection (v2.1) JSON — folders, headers, bodies and auth become test cases. Auth tokens are imported as {{token}} placeholders, never as real secrets.</p>
+      <label for="postmanText"><span data-i18n="postmanJsonLabel">Postman collection JSON</span>
         <textarea id="postmanText" rows="6" spellcheck="false"
           placeholder='{"info": {"name": "My API"}, "item": [...]}'></textarea>
       </label>
       <div class="row">
-        <button id="importPostmanBtn" class="primary">Import Postman</button>
-        <button id="samplePostmanBtn">Try sample Postman</button>
+        <button id="importPostmanBtn" type="button" class="primary" data-i18n="importPostmanBtn">Import Postman</button>
+        <button id="samplePostmanBtn" type="button" data-i18n="samplePostmanBtn">Try sample Postman</button>
       </div>
-      <p id="postmanNotice" class="notice"></p>
+      <p id="postmanNotice" class="notice" role="status" aria-live="polite"></p>
     </div>
 
+    <div id="casesEmpty" class="empty" data-i18n="casesEmpty">No tests yet — click “Generate Tests” above, import a file, or try the demo. Your test cases will appear here.</div>
+
     <div id="casesWrap" hidden>
-      <h3>Test cases <span id="casesCount" class="muted"></span></h3>
+      <h3><span data-i18n="casesTitle">Test cases</span> <span id="casesCount" class="muted"></span></h3>
+      <p class="help" data-i18n="casesHelp">Untick any test you don't want to run. The number on the right is the status code each test expects back.</p>
       <ul id="casesList" class="cases"></ul>
       <details>
-        <summary>Edit as JSON</summary>
+        <summary data-i18n="editJson">Edit as JSON (advanced)</summary>
+        <label class="sr-only" for="casesJson">Test cases JSON</label>
         <textarea id="casesJson" rows="12" spellcheck="false"></textarea>
-        <button id="applyJsonBtn">Apply JSON edits</button>
+        <button id="applyJsonBtn" type="button" data-i18n="applyJsonBtn">Apply JSON edits</button>
       </details>
-      <label>Variables (JSON, optional — for <code>{{token}}</code> placeholders
-        and chaining; a case can also <code>"extract": {"token": "token"}</code>
-        from its response for later cases)
+      <label for="runVariables"><span data-i18n="variablesLabel">Variables (JSON, optional)</span>
         <textarea id="runVariables" rows="2" spellcheck="false"
           placeholder='{"token": "paste-a-token-or-leave-empty"}'></textarea>
       </label>
+      <p class="help" data-i18n="variablesHelp">For {{token}}-style placeholders. A test can also "extract" a value (like a login token) from its response for later tests — most people can leave this empty.</p>
       <div class="row">
-        <button id="runBtn" class="primary">▶ Run Selected Tests</button>
-        <button class="exportPytestBtn">Export as pytest</button>
-        <input id="suiteName" placeholder="Suite name (to save)">
-        <button id="saveSuiteBtn">Save suite</button>
+        <button id="runBtn" type="button" class="primary" data-i18n="runBtn">▶ Run Selected Tests</button>
+        <button type="button" class="exportPytestBtn" data-i18n="exportPytestBtn">Export as pytest</button>
+        <input id="suiteName" data-i18n-ph="suiteNamePh" placeholder="Suite name (to save)" aria-label="Suite name">
+        <button id="saveSuiteBtn" type="button" data-i18n="saveSuiteBtn">Save suite</button>
       </div>
       <div class="row">
-        <label class="inline">Load suite
+        <label class="inline" for="suiteSelect"><span data-i18n="loadSuiteLabel">Load suite</span>
           <select id="suiteSelect"><option value="">— choose —</option></select>
         </label>
-        <button id="loadSuiteBtn">Load</button>
-        <button id="deleteSuiteBtn" class="danger">Delete suite</button>
+        <button id="loadSuiteBtn" type="button" data-i18n="loadBtn">Load</button>
+        <button id="deleteSuiteBtn" type="button" class="danger" data-i18n="deleteSuiteBtn">Delete suite</button>
       </div>
     </div>
-    <p id="genError" class="error" hidden></p>
+    <p id="genError" class="error" role="alert" hidden></p>
   </section>
 
   <!-- Results -->
-  <section class="card" id="resultsCard" hidden>
-    <h2>2 · Results</h2>
-    <div class="statgrid">
-      <div class="stat"><span id="stTotal">0</span><small>Total</small></div>
-      <div class="stat pass"><span id="stPassed">0</span><small>Passed</small></div>
-      <div class="stat fail"><span id="stFailed">0</span><small>Failed</small></div>
-      <div class="stat err"><span id="stErrors">0</span><small>Errors</small></div>
-      <div class="stat"><span id="stLatency">–</span><small>Avg latency</small></div>
+  <section class="card" id="resultsCard">
+    <h2 data-i18n="resultsTitle">2 · Results</h2>
+    <div id="resultsEmpty" class="empty" data-i18n="resultsEmpty">Nothing run yet. When you run tests, pass/fail results will show up here.</div>
+    <div id="resultsBody" hidden>
+      <p id="plainSummary" class="plain-summary" role="status" aria-live="polite"></p>
+      <div class="statgrid">
+        <div class="stat"><span id="stTotal">0</span><small data-i18n="stTotal">Total</small></div>
+        <div class="stat pass"><span id="stPassed">0</span><small data-i18n="stPassed">Passed</small></div>
+        <div class="stat fail"><span id="stFailed">0</span><small data-i18n="stFailed">Failed</small></div>
+        <div class="stat err"><span id="stErrors">0</span><small data-i18n="stErrors">Errors</small></div>
+        <div class="stat"><span id="stLatency">–</span><small data-i18n="stLatency">Avg latency</small></div>
+      </div>
+      <div class="bar"><div id="passBar"></div></div>
+      <p class="muted" id="passRateText"></p>
+      <div class="row">
+        <button id="exportJsonBtn" type="button" data-i18n="exportJsonBtn">Export report JSON</button>
+        <button id="exportCsvBtn" type="button" data-i18n="exportCsvBtn">Export report CSV</button>
+        <button type="button" class="exportPytestBtn" data-i18n="exportPytestBtn">Export as pytest</button>
+      </div>
+      <div id="resultsList"></div>
     </div>
-    <div class="bar"><div id="passBar"></div></div>
-    <p class="muted" id="passRateText"></p>
-    <div class="row">
-      <button id="exportJsonBtn">Export report JSON</button>
-      <button id="exportCsvBtn">Export report CSV</button>
-      <button class="exportPytestBtn">Export as pytest</button>
-    </div>
-    <div id="resultsList"></div>
   </section>
 
   <!-- Manual request -->
   <section class="card">
-    <h2>3 · Manual request <span class="muted">(mini-Postman)</span></h2>
+    <h2><span data-i18n="manualTitle">3 · Manual request</span> <span class="muted" data-i18n="manualSub">(mini-Postman — send one request by hand)</span></h2>
     <div class="row">
+      <label class="sr-only" for="mMethod">Method</label>
       <select id="mMethod">
         <option>GET</option><option selected>POST</option><option>PUT</option>
         <option>PATCH</option><option>DELETE</option>
       </select>
+      <label class="sr-only" for="mUrl">URL</label>
       <input id="mUrl" value="/demo/login" class="grow">
-      <button id="sendBtn" class="primary">Send</button>
+      <button id="sendBtn" type="button" class="primary" data-i18n="sendBtn">Send</button>
     </div>
-    <label>Headers (JSON)
+    <label for="mHeaders"><span data-i18n="headersLabel">Headers (JSON)</span>
       <textarea id="mHeaders" rows="2" spellcheck="false">{}</textarea>
     </label>
-    <label>Body (JSON)
+    <label for="mBody"><span data-i18n="bodyLabel">Body (JSON)</span>
       <textarea id="mBody" rows="4" spellcheck="false">{"email": "user@example.com", "password": "ValidPassword123"}</textarea>
     </label>
-    <p id="manualMeta" class="notice"></p>
+    <p id="manualMeta" class="notice" role="status" aria-live="polite"></p>
     <pre id="manualOut" class="output" hidden></pre>
   </section>
 
   <!-- History -->
   <section class="card">
-    <h2>4 · Run history</h2>
-    <button id="refreshHistoryBtn">Refresh</button>
+    <h2 data-i18n="historyTitle">4 · Run history</h2>
+    <p class="help" data-i18n="historyHelp">Every run is saved here, so you can see whether your API is getting better or worse over time.</p>
+    <button id="refreshHistoryBtn" type="button" data-i18n="refreshBtn">Refresh</button>
     <div id="trendChart" class="trend" hidden>
-      <p class="muted">Pass rate — last <span id="trendCount"></span> runs</p>
+      <p class="muted"><span data-i18n="trendLabel">Pass rate — last</span> <span id="trendCount"></span> <span data-i18n="trendRuns">runs</span></p>
       <div id="trendBars" class="trend-bars"></div>
     </div>
-    <div id="historyList" class="history"><p class="muted">No runs yet.</p></div>
+    <div id="historyList" class="history"><p class="muted" data-i18n="historyEmpty">No runs yet — your past runs will appear here.</p></div>
   </section>
 </main>
 
-<footer class="muted">Demo login: user@example.com / ValidPassword123 · Built-in demo API lives under <code>/demo/*</code></footer>
+<footer class="muted">
+  <p><span data-i18n="footerDemo">Demo login:</span> user@example.com / ValidPassword123 ·
+     <span data-i18n="footerBuilt">Built with Flask + Gemini</span></p>
+  <p>
+    <a href="https://github.com/priya12996/automated-api-testing-gemini-ai" target="_blank" rel="noopener">GitHub</a> ·
+    <a href="https://automated-api-testing.onrender.com" target="_blank" rel="noopener" data-i18n="footerLive">Live site</a>
+  </p>
+</footer>
+
+<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

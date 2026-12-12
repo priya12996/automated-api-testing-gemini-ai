@@ -41,7 +41,41 @@ Optionally set `GEMINI_MODEL` to pin a model (default tries
 `gemini-flash-latest`, then fallbacks). **Never commit your real key** — `.env`
 is git-ignored.
 
-## Using the dashboard
+## Using the dashboard (step by step, for beginners)
+
+> 🇮🇳 **हिंदी में:** Dashboard के ऊपर दाईं ओर **EN / हिंदी** button है — हिंदी
+> चुनते ही सारे labels, buttons और instructions हिंदी में हो जाते हैं, और आपकी
+> पसंद याद रहती है। नीचे वाले steps भी वहीं “यह कैसे काम करता है” section
+> में हिंदी में मिलेंगे।
+
+**Fastest way — 10-second demo:** open the dashboard and click
+**“▶ Try the demo in 10 seconds”**. It fills in the built-in demo API,
+generates tests with AI, runs them, and scrolls you to the results. Nothing
+to install, nothing to type.
+
+**Testing your own API:**
+
+1. **Base URL** — your API's main address, e.g. `https://api.myapp.com`.
+   (Not sure? Click an example chip: *Demo API*, or *Posts API* — a free
+   public practice API at jsonplaceholder.typicode.com.)
+2. **API specification** — describe each endpoint in plain words: what you
+   send and what should come back. Example:
+   `POST /login with {"email": "...", "password": "..."} returns 200 with a token; wrong password returns 401.`
+   Already have a file? Use **Import OpenAPI / Swagger** or
+   **Import Postman Collection** instead — no description needed.
+3. Click **Generate Tests**. AI creates test cases: correct inputs, wrong
+   inputs, missing fields. Untick any you don't want.
+4. Click **▶ Run Selected Tests**. Green = passed, red = failed. The summary
+   at the top says it in plain words (“All 10 tests passed 🎉”). For a failed
+   test, click **Explain** to hear why, in simple language.
+5. Optional: export the report (JSON/CSV), download the cases as a pytest
+   file, save them as a suite, or check **Run history** to see your pass-rate
+   trend over time.
+
+Every input has a one-line helper under it, and if you forget a field the
+page tells you exactly what's missing instead of failing silently.
+
+## Using the dashboard (full reference)
 
 1. **Base URL** — the API to test. Default is the built-in demo:
    `http://127.0.0.1:5000/demo`. Point it at any API you own/have permission
@@ -81,6 +115,14 @@ Demo credentials: `user@example.com` / `ValidPassword123`
 
 ## Features
 
+- Beginner-friendly dashboard: “How it works” 3-step guide, one-click
+  10-second demo (auto fill → generate → run), example gallery (built-in
+  demo, public Posts API, OpenAPI/Postman samples), per-field helpers with
+  friendly inline validation, loading states, toast notifications, plain-words
+  result summary, empty states
+- **EN / हिंदी language toggle** for the whole UI (persisted in localStorage)
+- Accessible + mobile-friendly: labels, aria-live status, focus rings,
+  responsive single-column layout on phones, Ctrl/Cmd+Enter to generate
 - Test generation from a spec — Gemini AI or built-in fallback
 - OpenAPI 3.x / Swagger 2.0 import (paste JSON or fetch from URL): happy-path,
   missing-required-field and documented-404 cases built from the document
