@@ -251,7 +251,9 @@ def _gemini_call(prompt: str, json_mode: bool = False) -> str:
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not set")
     models = [os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else GEMINI_MODELS
-    generation_config: dict[str, Any] = {"temperature": 0.2}
+    # Generous output cap: long test-case lists must not truncate mid-JSON.
+    generation_config: dict[str, Any] = {"temperature": 0.2,
+                                         "maxOutputTokens": 8192}
     if json_mode:
         generation_config["responseMimeType"] = "application/json"
     last_error: Exception | None = None
@@ -278,6 +280,320 @@ def _gemini_call(prompt: str, json_mode: bool = False) -> str:
     raise RuntimeError(f"Gemini request failed: {last_error}")
 
 
+# ---------------------------------------------------------------------------
+# Robust parsing of Gemini's JSON reply
+#
+# Even in JSON mode the model occasionally returns fenced/prose-wrapped JSON,
+# trailing commas, single-quoted strings, Python literals, raw newlines in
+# strings, a missing comma, or output truncated mid-array. The helpers below
+# repair those defects with string-aware scanners (never blind regex over the
+# whole text, so string contents are not corrupted), retrying json.loads
+# after each stage. If everything fails, complete case objects are salvaged
+# from a truncated array; gemini_generate then tries one repair-prompt retry
+# before the caller falls back to the built-in generator.
+# ---------------------------------------------------------------------------
+
+def _extract_json_span(text: str) -> str:
+    """Strip code fences/prose: return the outermost {...} or [...] span.
+
+    Bracket balancing is string-aware. Truncated output (never balanced)
+    returns everything from the first bracket to the end for salvaging.
+    """
+    t = re.sub(r"^\s*```(?:json)?\s*$", "", text.strip(), flags=re.M)
+    starts = [i for i in (t.find("{"), t.find("[")) if i != -1]
+    if not starts:
+        return t.strip()
+    start = min(starts)
+    stack: list[str] = []
+    in_double = in_single = escaped = False
+    prev_sig = ""
+    for i in range(start, len(t)):
+        ch = t[i]
+        if in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+                prev_sig = '"'
+            continue
+        if in_single:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "'":
+                nxt = t[i + 1:].lstrip()[:1]
+                if nxt in ",:}]'" or not nxt:  # else apostrophe, keep going
+                    in_single = False
+                    prev_sig = '"'
+            continue
+        if ch == '"':
+            in_double = True
+        elif ch == "'" and prev_sig in "{[,:":  # a string, not an apostrophe
+            in_single = True
+        elif ch in "{[":
+            stack.append(ch)
+            prev_sig = ch
+        elif ch in "}]":
+            if stack and ((stack[-1] == "{" and ch == "}")
+                          or (stack[-1] == "[" and ch == "]")):
+                stack.pop()
+                if not stack:
+                    return t[start:i + 1]
+            prev_sig = ch
+        elif not ch.isspace():
+            prev_sig = ch
+    return t[start:]  # truncated: unbalanced, salvage later
+
+
+def _repair_control_chars(text: str) -> str:
+    """Escape raw control chars / invalid escapes inside double-quoted
+    strings (e.g. a literal newline in a test name)."""
+    out: list[str] = []
+    in_double = False
+    i = 0
+    escapes = {'"': '\\"', "\\": "\\\\", "/": "\\/", "b": "\\b",
+               "f": "\\f", "n": "\\n", "r": "\\r", "t": "\\t"}
+    while i < len(text):
+        ch = text[i]
+        if in_double and ch == "\\" and i + 1 < len(text):
+            nxt = text[i + 1]
+            if nxt in escapes:
+                out.append("\\" + nxt)
+                i += 2
+            elif nxt == "u" and re.match(r"[0-9a-fA-F]{4}", text[i + 2:i + 6]):
+                out.append(text[i:i + 6])
+                i += 6
+            else:  # invalid escape like \' or \d: keep the char, escaped safely
+                out.append("\\\\" + nxt)
+                i += 2
+            continue
+        if ch == '"':
+            in_double = not in_double
+            out.append(ch)
+        elif in_double and ord(ch) < 0x20:
+            out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}.get(
+                ch, f"\\u{ord(ch):04x}"))
+        elif not in_double and ord(ch) < 0x20 and ch not in "\n\r\t":
+            out.append(" ")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _repair_single_quotes_and_literals(text: str) -> str:
+    """Convert single-quoted strings to JSON strings (only where a string
+    can start, so apostrophes inside double-quoted strings are untouched),
+    Python True/False/None to true/false/null, and quote bare keys."""
+    out: list[str] = []
+    in_double = escaped = False
+    prev_sig = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if in_double:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+                prev_sig = '"'
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'" and prev_sig in "{[,:":  # single-quoted string starts
+            content: list[str] = []
+            i += 1
+            while i < len(text):
+                c = text[i]
+                if c == "\\" and i + 1 < len(text):
+                    nxt = text[i + 1]
+                    content.append({"n": "\n", "t": "\t", "r": "\r"}.get(nxt, nxt))
+                    i += 2
+                elif c == "'":
+                    nxt = text[i + 1:].lstrip()[:1]
+                    if nxt in ",:}]'" or not nxt:
+                        i += 1
+                        break
+                    content.append(c)  # apostrophe inside, e.g. 'don't'
+                    i += 1
+                else:
+                    content.append(c)
+                    i += 1
+            out.append(json.dumps("".join(content)))
+            prev_sig = '"'
+            continue
+        m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", text[i:])
+        if m:  # bare word outside any string
+            word = m.group(0)
+            rest = text[i + len(word):]
+            if word in ("True", "False", "None"):
+                out.append({"True": "true", "False": "false",
+                            "None": "null"}[word])
+            elif rest.lstrip().startswith(":"):  # unquoted key
+                out.append(json.dumps(word))
+            else:
+                out.append(word)
+            prev_sig = "v"
+            i += len(word)
+            continue
+        out.append(ch)
+        if not ch.isspace():
+            prev_sig = ch
+        i += 1
+    return "".join(out)
+
+
+def _repair_commas(text: str) -> str:
+    """Drop trailing commas before ]/} and insert missing commas between
+    adjacent values (} {, ] [, value "key", ...). String-aware."""
+    out: list[str] = []
+    in_double = escaped = False
+    prev_sig = ""  # last significant char; '"' = string, 'v' = number/word
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if in_double:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+                prev_sig = '"'
+            i += 1
+            continue
+        if ch.isspace():
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            nxt = text[i + 1:].lstrip()[:1]
+            if nxt in "}]":  # trailing comma: drop it
+                i += 1
+                continue
+            out.append(ch)
+            prev_sig = ","
+            i += 1
+            continue
+        # Start of a value right after a value -> a comma is missing.
+        token = None
+        if ch in '{["':
+            token = ch
+        else:
+            m = re.match(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+                         r"|[A-Za-z_][A-Za-z0-9_]*", text[i:])
+            if m:
+                token = m.group(0)
+        if token is not None:
+            if prev_sig in '}]"v':
+                out.append(",")
+            out.append(token)
+            if token == '"':
+                in_double = True
+                prev_sig = '"'  # reset properly when the string closes
+            elif token in "{[":
+                prev_sig = token
+            else:
+                prev_sig = "v"
+            i += len(token)
+            continue
+        out.append(ch)
+        prev_sig = ch
+        i += 1
+    return "".join(out)
+
+
+def _cases_from_parsed(parsed: Any) -> list[dict[str, Any]]:
+    """Accept {"test_cases": [...]}, {"cases": [...]}, a bare [...], or a
+    single case dict; return the raw case dicts (possibly empty)."""
+    if isinstance(parsed, dict):
+        for key in ("test_cases", "cases", "tests"):
+            if isinstance(parsed.get(key), list):
+                return [c for c in parsed[key] if isinstance(c, dict)]
+        if any(k in parsed for k in ("method", "endpoint", "test_name")):
+            return [parsed]
+        return []
+    if isinstance(parsed, list):
+        return [c for c in parsed if isinstance(c, dict)]
+    return []
+
+
+def _salvage_cases(text: str) -> list[dict[str, Any]]:
+    """Truncated output: parse complete case objects one by one from the
+    test_cases array, keeping every complete one."""
+    m = re.search(r'"(?:test_cases|cases|tests)"\s*:\s*\[', text)
+    if m:
+        i = m.end()
+    elif "[" in text:
+        i = text.index("[") + 1
+    else:
+        return []
+    decoder = json.JSONDecoder()
+    cases: list[dict[str, Any]] = []
+    while i < len(text):
+        while i < len(text) and text[i] in " \t\r\n,":
+            i += 1
+        if i >= len(text) or text[i] == "]":
+            break
+        if text[i] != "{":
+            i += 1
+            continue
+        try:
+            obj, end = decoder.raw_decode(text, i)
+        except json.JSONDecodeError:
+            nxt = text.find("{", i + 1)  # skip the broken/truncated object
+            if nxt == -1:
+                break
+            i = nxt
+            continue
+        # Only accept case-shaped dicts (not a nested expected_result etc.
+        # reached while skipping a truncated case).
+        if isinstance(obj, dict) and any(
+                k in obj for k in ("method", "endpoint", "test_name")):
+            cases.append(obj)
+        i = end
+    return cases
+
+
+def _parse_gemini_cases(text: str) -> list[dict[str, Any]]:
+    """Parse Gemini's reply into raw case dicts, repairing common defects.
+
+    Raises ValueError if nothing usable can be recovered.
+    """
+    if not text or not text.strip():
+        raise ValueError("Gemini returned empty text")
+    span = _extract_json_span(text)
+    stages = [span]
+    stages.append(_repair_control_chars(stages[-1]))
+    stages.append(_repair_single_quotes_and_literals(stages[-1]))
+    stages.append(_repair_commas(stages[-1]))
+    last_error: Exception | None = None
+    for candidate in stages:
+        try:
+            cases = _cases_from_parsed(json.loads(candidate))
+        except json.JSONDecodeError as exc:
+            last_error = exc
+            continue
+        if cases:
+            return cases
+        last_error = ValueError("no test cases in Gemini reply")
+    salvaged = _salvage_cases(stages[-1])
+    if salvaged:
+        return salvaged
+    raise ValueError(f"could not parse Gemini JSON ({last_error})")
+
+
 def gemini_generate(spec: str, count: int | None = None) -> list[dict[str, Any]]:
     """Ask Gemini for test cases. Raises RuntimeError on any failure so the
     caller can fall back to the built-in generator instead of hard-failing."""
@@ -285,6 +601,9 @@ def gemini_generate(spec: str, count: int | None = None) -> list[dict[str, Any]]
     prompt = (
         "You are an API testing expert. Given this API specification, generate "
         f"{n} test cases covering positive, negative and validation scenarios.\n"
+        "Return ONLY valid JSON, no markdown, no commentary. Escape quotes "
+        "inside strings and keep test_data values simple (short strings, "
+        "numbers, booleans).\n"
         "Reply with ONLY a JSON object of the form:\n"
         '{"test_cases": [{"test_name": "...", "method": "POST", "endpoint": "/login", '
         '"test_data": {...}, "expected_result": {"status_code": 200}}]}\n'
@@ -292,10 +611,20 @@ def gemini_generate(spec: str, count: int | None = None) -> list[dict[str, Any]]
         f"API specification:\n{spec}"
     )
     text = _gemini_call(prompt, json_mode=True)
-    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-    parsed = json.loads(text)
-    cases = parsed["test_cases"] if isinstance(parsed, dict) else parsed
-    if not isinstance(cases, list) or not cases:
+    try:
+        cases = _parse_gemini_cases(text)
+    except ValueError:
+        # One repair retry (no loop): ask Gemini to fix its own output.
+        repair_prompt = (
+            "The following text was supposed to be a single valid JSON object "
+            'of the form {"test_cases": [...]} but it does not parse. '
+            "Return ONLY the corrected valid JSON with exactly the same "
+            "content: no markdown, no commentary, escape quotes inside "
+            "strings.\n\n" + text[:8000]
+        )
+        repaired = _gemini_call(repair_prompt, json_mode=True)
+        cases = _parse_gemini_cases(repaired)  # raises -> built-in fallback
+    if not cases:
         raise ValueError("Gemini returned no test cases")
     return [normalise_case(c) for c in cases[:100]]
 
