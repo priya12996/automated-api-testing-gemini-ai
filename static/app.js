@@ -545,7 +545,8 @@ function renderReport(report) {
   $("stFailed").textContent = report.failed;
   $("stErrors").textContent = report.errors;
   $("stLatency").textContent =
-    report.avg_latency_ms == null ? "–" : `${report.avg_latency_ms} ms`;
+    report.avg_latency_ms == null ? "–" : `${report.avg_latency_ms} ms` +
+      (report.p95_latency_ms != null ? ` (p95 ${report.p95_latency_ms} ms)` : "");
   $("passBar").style.width = `${report.pass_rate}%`;
   renderSummary(report);
   $("resultsList").innerHTML = report.results.map((r, i) => `

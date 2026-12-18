@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import time
@@ -766,17 +768,30 @@ def normalise_case(case: Any) -> dict[str, Any]:
     expected = case.get("expected_result") or {}
     if not isinstance(expected, dict):
         expected = {"status_code": expected}
+    try:
+        status_code = int(expected.get("status_code") or 200)
+    except (TypeError, ValueError):
+        raise ValueError("expected_result.status_code must be a number") from None
+    if not 100 <= status_code <= 599:
+        raise ValueError("expected_result.status_code must be between 100 and 599")
     out: dict[str, Any] = {
         "test_name": str(case.get("test_name") or "Untitled test"),
         "method": str(case.get("method") or "GET").upper(),
         "endpoint": str(case.get("endpoint") or "/"),
         "test_data": case.get("test_data"),
-        "expected_result": {"status_code": int(expected.get("status_code") or 200)},
+        "expected_result": {"status_code": status_code},
     }
     if expected.get("json_contains") is not None:
         out["expected_result"]["json_contains"] = expected["json_contains"]
     if expected.get("max_response_ms") is not None:
-        out["expected_result"]["max_response_ms"] = expected["max_response_ms"]
+        try:
+            max_ms = float(expected["max_response_ms"])
+        except (TypeError, ValueError):
+            raise ValueError(
+                "expected_result.max_response_ms must be a number") from None
+        if max_ms < 0:
+            raise ValueError("expected_result.max_response_ms cannot be negative")
+        out["expected_result"]["max_response_ms"] = max_ms
     if isinstance(case.get("headers"), dict):
         out["headers"] = case["headers"]
     if isinstance(case.get("extract"), dict):
@@ -841,9 +856,17 @@ def _json_subset(expected: Any, actual: Any) -> bool:
     return expected == actual
 
 
+MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB: previews/exports never need more
+
+
 def http_request(method: str, url: str, headers: dict | None = None,
                  body: Any = None, timeout: float = 10) -> dict[str, Any]:
-    """One HTTP request via urllib. Returns status/latency/headers/body text."""
+    """One HTTP request via urllib. Returns status/latency/headers/body text.
+
+    The body read is capped at MAX_RESPONSE_BYTES so a huge (or endless)
+    response from a target API cannot exhaust memory or stall a run;
+    ``truncated`` in the result says whether the cap was hit.
+    """
     check_url_allowed(url)
     hdrs = {"Accept": "application/json", **(headers or {})}
     data = None
@@ -854,12 +877,16 @@ def http_request(method: str, url: str, headers: dict | None = None,
     start = time.perf_counter()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status, resp_headers, raw = resp.status, dict(resp.headers), resp.read()
+            status, resp_headers = resp.status, dict(resp.headers)
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as exc:  # 4xx/5xx are still real responses
-        status, resp_headers, raw = exc.code, dict(exc.headers or {}), exc.read()
+        status, resp_headers = exc.code, dict(exc.headers or {})
+        raw = exc.read(MAX_RESPONSE_BYTES + 1)
+    truncated = len(raw) > MAX_RESPONSE_BYTES
     latency = round((time.perf_counter() - start) * 1000, 1)
     return {"status": status, "latency_ms": latency, "headers": resp_headers,
-            "body": raw.decode("utf-8", "replace")}
+            "body": raw[:MAX_RESPONSE_BYTES].decode("utf-8", "replace"),
+            "truncated": truncated}
 
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][\w.\-]*)\s*\}\}")
@@ -962,6 +989,8 @@ def execute_case(base_url: str, case: dict[str, Any],
     result["actual_status"] = resp["status"]
     result["latency_ms"] = resp["latency_ms"]
     result["response_preview"] = resp["body"][:2000]
+    if resp.get("truncated"):
+        result["response_truncated"] = True
     extracted = extract_variables(case.get("extract"), resp["body"])
     if extracted:
         # Names only in the saved report (values may be tokens); the values
@@ -980,27 +1009,102 @@ def execute_case(base_url: str, case: dict[str, Any],
     return result
 
 
+def _percentile(values: list[float], pct: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, math.ceil(pct / 100 * len(ordered)))
+    return round(ordered[rank - 1], 1)
+
+
+def _case_placeholders(case: dict[str, Any]) -> set[str]:
+    found: set[str] = set()
+    stack: Any = [case.get("endpoint"), case.get("headers") or {},
+                  case.get("test_data")]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            found.update(_PLACEHOLDER_RE.findall(value))
+        elif isinstance(value, dict):
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return found
+
+
 def run_tests(base_url: str, test_cases: list[dict[str, Any]],
               headers: dict | None = None, timeout: float = 10,
-              variables: dict | None = None) -> dict[str, Any]:
-    """Run cases in order, chaining extracted variables into later cases."""
+              variables: dict | None = None,
+              max_workers: int = 8) -> dict[str, Any]:
+    """Run cases, chaining extracted variables into later cases.
+
+    Independent cases run in parallel (up to ``max_workers`` at once), so a
+    50-case suite against a slow API no longer takes 50x one request. A case
+    that extracts variables, or uses a ``{{var}}`` an earlier case extracts,
+    is a barrier: it runs in order, after everything before it, so variable
+    chaining behaves exactly as it did sequentially. Result order always
+    matches input order.
+    """
     run_variables: dict[str, Any] = dict(variables or {})
-    results = []
-    for case in test_cases:
-        result = execute_case(base_url, case, headers, timeout, run_variables)
-        run_variables.update(result.pop("_extracted_values", {}))
-        results.append(result)
-    passed = sum(r["result"] == "passed" for r in results)
-    failed = sum(r["result"] == "failed" for r in results)
-    errors = sum(r["result"] == "error" for r in results)
-    latencies = [r["latency_ms"] for r in results if r["latency_ms"] is not None]
-    total = len(results)
+    normalised = [normalise_case(c) for c in test_cases]
+    results: list[dict[str, Any] | None] = [None] * len(normalised)
+    extracted_names: set[str] = set()  # vars some earlier case will extract
+    started = time.perf_counter()
+
+    def run_one(index: int, snapshot: dict[str, Any]) -> None:
+        results[index] = execute_case(
+            base_url, normalised[index], headers, timeout, snapshot)
+
+    index = 0
+    while index < len(normalised):
+        case = normalised[index]
+        depends = bool(case.get("extract")) or bool(
+            _case_placeholders(case) & extracted_names)
+        if depends:
+            run_one(index, dict(run_variables))
+            result = results[index]
+            assert result is not None
+            run_variables.update(result.pop("_extracted_values", {}))
+            extracted_names.update(case.get("extract") or {})
+            index += 1
+            continue
+        # Batch of consecutive independent cases -> run them in parallel.
+        batch = []
+        while index < len(normalised):
+            nxt = normalised[index]
+            if nxt.get("extract") or (_case_placeholders(nxt) & extracted_names):
+                break
+            batch.append(index)
+            index += 1
+        snapshot = dict(run_variables)
+        if len(batch) == 1 or max_workers <= 1:
+            for i in batch:
+                run_one(i, snapshot)
+        else:
+            with ThreadPoolExecutor(
+                    max_workers=min(max_workers, len(batch))) as pool:
+                list(pool.map(lambda i: run_one(i, snapshot), batch))
+        for i in batch:
+            result = results[i]
+            assert result is not None
+            result.pop("_extracted_values", None)
+
+    final = [r for r in results if r is not None]
+    passed = sum(r["result"] == "passed" for r in final)
+    failed = sum(r["result"] == "failed" for r in final)
+    errors = sum(r["result"] == "error" for r in final)
+    latencies = [r["latency_ms"] for r in final if r["latency_ms"] is not None]
+    total = len(final)
     return {
         "total": total, "passed": passed, "failed": failed, "errors": errors,
         "pass_rate": round(passed / total * 100, 1) if total else 0.0,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else None,
+        "p50_latency_ms": _percentile(latencies, 50),
+        "p95_latency_ms": _percentile(latencies, 95),
+        "max_latency_ms": round(max(latencies), 1) if latencies else None,
+        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
         "variables": sorted(run_variables),  # names only, never values
-        "results": results,
+        "results": final,
     }
 
 

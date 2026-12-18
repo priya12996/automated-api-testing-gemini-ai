@@ -28,6 +28,18 @@ app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024  # 2 MB request cap
 db.init_db()
 
 
+@app.after_request
+def cache_and_security_headers(response):
+    # Dashboard assets are versioned by deploy, not by URL, so a short
+    # shared cache is safe and makes repeat visits on slow networks fast.
+    if request.path.startswith("/static/"):
+        response.headers.setdefault(
+            "Cache-Control", "public, max-age=3600")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
+
+
 def error(message: str, status: int = 400):
     return jsonify({"error": message}), status
 
@@ -280,7 +292,8 @@ def manual_request():
     return jsonify({
         "status": resp["status"], "latency_ms": resp["latency_ms"],
         "headers": resp["headers"], "body": body[:8000],
-        "json": parsed, "truncated": len(body) > 8000,
+        "json": parsed,
+        "truncated": bool(resp.get("truncated")) or len(body) > 8000,
     })
 
 
@@ -375,6 +388,11 @@ def not_found(_):
     if request.path.startswith(("/api/", "/demo/")):
         return error("Not found", 404)
     return render_template("index.html"), 404
+
+
+@app.errorhandler(413)
+def payload_too_large(_):
+    return error("Request body too large (max 2 MB)", 413)
 
 
 @app.errorhandler(405)

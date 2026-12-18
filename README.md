@@ -139,9 +139,13 @@ Demo credentials: `user@example.com` / `ValidPassword123`
   `requests` dependency)
 - Pass-rate trend chart over the last 10 runs in the history section
 - Test runner: GET/POST/PUT/PATCH/DELETE, path or full-URL endpoints,
-  `{{base_url}}` substitution, per-case headers, latency measurement,
-  assertions on status code, optional `json_contains` subset match and
-  `max_response_ms`
+  `{{base_url}}` substitution, per-case headers, latency measurement
+  (average + p50/p95/max and total run duration), assertions on status
+  code, optional `json_contains` subset match and `max_response_ms`.
+  Independent cases run in parallel (up to 8 at once); cases that extract
+  or use `{{variables}}` still run in order, so chaining is unchanged.
+  Response bodies are capped at 1 MiB so a huge target response cannot
+  stall or exhaust the server
 - Built-in demo API: login, register, users, health
 - Mini-Postman manual requests
 - SQLite run history, all-time stats, JSON/CSV export
